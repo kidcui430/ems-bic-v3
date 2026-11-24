@@ -303,6 +303,19 @@ select:focus,
   font-size: 15px;
   font-weight: 650;
 }
+#admin-screen .nav-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.nav-logo {
+  height: 30px;
+  width: auto;
+  flex-shrink: 0;
+  background: #fff;
+  border-radius: 5px;
+  padding: 2px;
+}
 .nav-user {
   font-size: 12.5px;
 }
