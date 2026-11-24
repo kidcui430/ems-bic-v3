@@ -2020,6 +2020,83 @@ function setLimitNote(container, noteId, shown, total) {
   }
 }
 
+// ===== Kho NG tập trung tại line Kensa (Kiểm tra) =====
+// Dữ liệu vẫn lưu <CÔNG_ĐOẠN>_NG để biết NG từ đâu, chỉ hiển thị và phân quyền gom về Kiểm tra.
+function normalizeVN(s) {
+  return String(s || "")
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .replace(/đ/gi, "d")
+    .toLowerCase()
+    .trim();
+}
+function getNgHubStage() {
+  return (
+    globalStages.find((s) => String(s.id).toUpperCase() === "KIEM_TRA") ||
+    globalStages.find((s) => normalizeVN(s.stage_name) === "kiem tra") ||
+    null
+  );
+}
+function getKensaLine() {
+  const hub = getNgHubStage();
+  return hub ? String(hub.line_id || "").toUpperCase() : "KENSA";
+}
+function stageDisplayName(stageId) {
+  const id = String(stageId || "").toUpperCase();
+  if (id === "KHO_NG") {
+    const hub = getNgHubStage();
+    return `Kho NG ${hub ? hub.stage_name : "Kiểm tra"}`;
+  }
+  if (id === "THANH_PHAM") return "Kho thành phẩm";
+  if (id === "SCRAP_NG") return "Tiêu hủy";
+  if (id.endsWith("_NG")) return `NG ${getStageNameById(id.replace(/_NG$/, ""))}`;
+  return getStageNameById(id);
+}
+
+// "2026-11-24 03:05:00" (UTC trong D1) -> "24/11/2026 10:05" giờ VN
+function formatDateTimeVN(dbTime, short = false) {
+  if (!dbTime) return "";
+  try {
+    const opts = short
+      ? { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }
+      : { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" };
+    return new Date(String(dbTime).replace(" ", "T") + "Z")
+      .toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh", hour12: false, ...opts })
+      .replace(",", "");
+  } catch (e) {
+    return String(dbTime);
+  }
+}
+
+// Lịch sử chuyển theo LOT|CÔNG_ĐOẠN (lấy từ /api/dashboard/matrix)
+let movesByLotStage = {};
+function buildMovesIndex(moves) {
+  movesByLotStage = {};
+  (moves || []).forEach((m) => {
+    const key = `${m.po_id}|${String(m.from_stage || "").toUpperCase()}`;
+    (movesByLotStage[key] = movesByLotStage[key] || []).push(m);
+  });
+}
+// Các lần Kensa đã xử lý NG của LOT (trả về / hủy), từ mọi kho <CÔNG_ĐOẠN>_NG
+function lotResolvedNgMoves(lot) {
+  const prefix = `${lot}|`;
+  const out = [];
+  Object.keys(movesByLotStage).forEach((k) => {
+    if (k.startsWith(prefix) && k.endsWith("_NG")) out.push(...movesByLotStage[k]);
+  });
+  return out.sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp)));
+}
+function lotStageMoves(lot, stageId, type) {
+  const list = movesByLotStage[`${lot}|${String(stageId).toUpperCase()}`] || [];
+  return type ? list.filter((m) => m.type === type) : list;
+}
+function formatMoveLine(m) {
+  const when = formatDateTimeVN(m.timestamp, true);
+  const who = m.by_name ? ` (${m.by_name})` : "";
+  if (m.type === "NG") return `${when} · Đã báo ${m.qty} NG → ${stageDisplayName("KHO_NG")}${who}`;
+  return `${when} · Chuyển ${m.qty} → ${stageDisplayName(m.to_stage)}${who}`;
+}
+
 // Thứ tự cột bảng báo cáo: suy ra từ lộ trình các mã hàng (A đứng trước B nếu có lộ trình đi A -> B),
 // hòa nhau thì theo thứ tự ở tab Công Đoạn. Lộ trình mâu thuẫn (vòng lặp) thì phần còn lại theo tab Công Đoạn.
 function orderStagesByRouting(stages, products) {
@@ -2078,6 +2155,7 @@ async function fetchMatrixReport() {
     );
     const data = await response.json();
     if (!data.matrix) return;
+    buildMovesIndex(data.moves);
 
     const columns = orderStagesByRouting(globalStages, productsCache);
     const rows = data.matrix.map((row) => {
@@ -2323,12 +2401,28 @@ function renderMatrixKPIs(rows) {
 // Chỉ giữ công đoạn có số liệu (OK hoặc NG) trong các dòng đang hiển thị.
 function getActiveColumns(rows) {
   if (!currentMatrixData) return [];
+  const hub = getNgHubStage();
+  const hubId = hub ? String(hub.id).toUpperCase() : "";
   return currentMatrixData.columns.filter((c) =>
     rows.some((r) => {
       const st = r.stages[c.id];
-      return st && (st.good > 0 || st.ng > 0);
+      if (st && (st.good > 0 || st.ng > 0)) return true;
+      // Cột Kiểm tra hiện khi LOT có NG ở bất kỳ đâu (kho NG tập trung)
+      if (String(c.id).toUpperCase() === hubId && lotPendingNg(r) > 0) return true;
+      // Đã có hàng đi qua (đã chuyển hết) thì vẫn hiện cột để rà xem lịch sử
+      return lotStageMoves(r.po_number, c.id).length > 0;
     }),
   );
+}
+
+// Tổng NG đang chờ xử lý của LOT (mọi công đoạn, đã gom về kho NG Kensa)
+function lotPendingNg(row) {
+  return Object.values(row.stages || {}).reduce((s, st) => s + (st.ng || 0), 0);
+}
+function lotPendingNgBreakdown(row) {
+  return currentMatrixData.columns
+    .filter((c) => (row.stages[c.id]?.ng || 0) > 0)
+    .map((c) => `NG từ ${c.stage_name}: ${row.stages[c.id].ng}`);
 }
 
 // Tổng giờ chuẩn của LOT = Tổng SL x tổng giờ/pcs của lộ trình
@@ -2342,12 +2436,15 @@ function lotHoursInfo(row) {
   };
 }
 
-function renderMatrixTable(rows) {
-  const container = document.getElementById("matrix-table-container");
+function renderMatrixTable(rows, containerId = "matrix-table-container") {
+  const container = document.getElementById(containerId);
   if (!currentMatrixData || !container) return;
   const activeCols = getActiveColumns(rows);
+  const hub = getNgHubStage();
+  const hubId = hub ? String(hub.id).toUpperCase() : "";
+  const tableId = containerId === "matrix-table-container" ? ` id="export-table"` : "";
 
-  let tableHTML = `<table class="matrix-table" id="export-table"><thead><tr>`;
+  let tableHTML = `<table class="matrix-table"${tableId}><thead><tr>`;
   tableHTML += `<th rowspan="2" class="col-hide-phone" style="vertical-align: middle;">Ngày Cấp</th>`;
   tableHTML += `<th rowspan="2" class="col-lot" style="vertical-align: middle;">Số LOT</th>`;
   tableHTML += `<th rowspan="2" style="vertical-align: middle;">Mã Hàng</th>`;
@@ -2408,41 +2505,57 @@ function renderMatrixTable(rows) {
     activeCols.forEach((col) => {
       const stg = row.stages[col.id];
       const bg = LINE_COLORS[col.line_id] || "transparent";
-      let timeStr = "Chưa thao tác";
-      if (stg && stg.date) {
-        try {
-          timeStr = new Date(stg.date.replace(" ", "T") + "Z")
-            .toLocaleString("vi-VN", {
-              timeZone: "Asia/Ho_Chi_Minh",
-              hour12: false,
-              day: "2-digit",
-              month: "2-digit",
-              year: "numeric",
-              hour: "2-digit",
-              minute: "2-digit",
-            })
-            .replace(",", "");
-        } catch (e) {}
-      }
+      const isHub = String(col.id).toUpperCase() === hubId;
 
       const goodVal = stg ? stg.good : 0;
-      const ngVal = stg ? stg.ng : 0;
+      // NG mọi công đoạn gom về cột NG của Kiểm tra; các cột NG khác hiện "-"
+      const ngVal = isHub ? lotPendingNg(row) : 0;
       colSums[col.id].good += goodVal;
       colSums[col.id].ng += ngVal;
 
-      const stageHrs = hi.perStage[String(col.id).toUpperCase()] || 0;
-      if (goodVal > 0 && stageHrs > 0) {
-        timeStr += ` · ${goodVal} pcs × ${formatHours(stageHrs)} = ${formatHours(goodVal * stageHrs)}`;
+      // Ô OK: tồn đang nằm tại công đoạn + từng lần đã chuyển đi (mỗi lần 1 dòng)
+      const tipLines = [];
+      if (goodVal > 0) {
+        let nowLine = `Đang tồn ${goodVal}` + (stg.date ? ` · cập nhật ${formatDateTimeVN(stg.date)}` : "");
+        const stageHrs = hi.perStage[String(col.id).toUpperCase()] || 0;
+        if (stageHrs > 0) {
+          nowLine += ` · ${goodVal} pcs × ${formatHours(stageHrs)} = ${formatHours(goodVal * stageHrs)}`;
+        }
+        tipLines.push(nowLine);
       }
-      tableHTML +=
-        goodVal > 0
-          ? `<td class="has-tooltip" data-time="${esc(timeStr)}" style="background-color: ${bg}; text-align:center;"><span class="badge-good">${goodVal}</span></td>`
-          : `<td style="background-color: ${bg}; text-align:center;"><span class="cell-empty">-</span></td>`;
+      const passMoves = lotStageMoves(row.po_number, col.id, "PASS");
+      if (passMoves.length) {
+        tipLines.push("Đã chuyển đi:");
+        passMoves.forEach((m) => tipLines.push("• " + formatMoveLine(m)));
+      }
+      const okTip = tipLines.length ? tipLines.join("\n") : "Chưa thao tác";
+      const okInner = goodVal > 0 ? `<span class="badge-good">${goodVal}</span>` : `<span class="cell-empty">-</span>`;
+      tableHTML += `<td class="has-tooltip tip-multi" data-time="${esc(okTip)}" style="background-color: ${bg}; text-align:center;">${okInner}</td>`;
 
-      tableHTML +=
-        ngVal > 0
-          ? `<td class="has-tooltip" data-time="Phát sinh ${ngVal} NG tại ${esc(col.stage_name)}" style="background-color: ${bg}; text-align:center; border-right: 2px solid rgba(0,0,0,0.08);"><span class="badge-ng">${ngVal}</span></td>`
-          : `<td style="background-color: ${bg}; text-align:center; border-right: 2px solid rgba(0,0,0,0.08);"><span class="cell-empty">-</span></td>`;
+      // Ô NG
+      const ngTipLines = [];
+      if (isHub && ngVal > 0) {
+        ngTipLines.push(`Kho NG ${col.stage_name}: ${ngVal} chờ xử lý`);
+        lotPendingNgBreakdown(row).forEach((l) => ngTipLines.push("• " + l));
+      }
+      if (isHub) {
+        const resolved = lotResolvedNgMoves(row.po_number);
+        if (resolved.length) {
+          ngTipLines.push("Đã xử lý:");
+          resolved.forEach((m) =>
+            ngTipLines.push(
+              `• ${formatDateTimeVN(m.timestamp, true)} · ${m.type === "SCRAP" ? "Hủy" : "Trả về " + stageDisplayName(m.to_stage)} ${m.qty} (${stageDisplayName(m.from_stage)})`,
+            ),
+          );
+        }
+      } else {
+        lotStageMoves(row.po_number, col.id, "NG").forEach((m) => ngTipLines.push(formatMoveLine(m)));
+      }
+      const ngAttrs = ngTipLines.length
+        ? ` class="has-tooltip tip-multi" data-time="${esc(ngTipLines.join("\n"))}"`
+        : "";
+      const ngInner = ngVal > 0 ? `<span class="badge-ng">${ngVal}</span>` : `<span class="cell-empty">-</span>`;
+      tableHTML += `<td${ngAttrs} style="background-color: ${bg}; text-align:center; border-right: 2px solid rgba(0,0,0,0.08);">${ngInner}</td>`;
     });
 
     if (row.total_ng > 0) {
@@ -2754,7 +2867,10 @@ window.filterHistoryLog = function (role) {
       const base = (st) => String(st || "").toUpperCase().replace(/_NG$/, "");
       matchLine =
         lineStages.includes(base(log.from_stage)) ||
-        lineStages.includes(base(log.to_stage));
+        lineStages.includes(base(log.to_stage)) ||
+        // Line Kensa giữ kho NG chung: thấy NG đổ về và các lần xử lý
+        (String(adminViewLine).toUpperCase() === getKensaLine() &&
+          ["NG", "REWORK", "SCRAP"].includes(log.type));
     }
 
     return matchDate && matchStage && matchType && matchKw && matchLine;
@@ -2809,8 +2925,8 @@ function renderHistoryTable(data, tbodyId) {
           <td style="font-weight:bold;">${esc(log.po_id || "-")}</td>
           <td style="${typeStyle}">${esc(log.type || "-")}</td>
           <td style="font-weight:bold;">${esc(log.qty || 0)}</td>
-          <td>${esc(getStageNameById(log.from_stage))}</td>
-          <td>${esc(getStageNameById(log.to_stage))}</td>
+          <td>${esc(stageDisplayName(log.from_stage))}</td>
+          <td>${esc(stageDisplayName(log.to_stage))}</td>
         </tr>`;
       })
       .join("");

@@ -1127,7 +1127,17 @@ export default {
           ORDER BY po.month DESC, i.lot_number DESC
         `).all();
 
-        return jsonResponse({ matrix: results || [] });
+        // Lịch sử chuyển của các LOT đang hiển thị (cho tooltip ô "-" và NG đã báo)
+        const { results: moves } = await env.DB.prepare(`
+          SELECT t.po_id, UPPER(t.from_stage) AS from_stage, UPPER(t.to_stage) AS to_stage,
+                 t.qty, t.type, t.timestamp, COALESCE(u.full_name, u.username) AS by_name
+          FROM Transactions_Log t
+          LEFT JOIN Users u ON u.id = t.user_id
+          WHERE t.po_id IN (SELECT DISTINCT lot_number FROM Inventory WHERE quantity > 0)
+          ORDER BY t.timestamp ASC
+        `).all();
+
+        return jsonResponse({ matrix: results || [], moves: moves || [] });
       }
 
       // ====================================================

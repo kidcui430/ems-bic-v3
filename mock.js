@@ -451,6 +451,17 @@
       );
     }
 
+    const meUser = db.users.find(
+      (x) => x.id === Number(authHeader.replace("Bearer mock-token-", "")),
+    );
+    // Line Kensa = line của công đoạn Kiểm tra (giống worker)
+    const hubStage = db.stages.find((s) => s.id.toUpperCase() === "KIEM_TRA");
+    const kensaLine = hubStage ? hubStage.line_id.toUpperCase() : "KENSA";
+    const isKensaLeader =
+      !!meUser &&
+      meUser.role === "LEADER" &&
+      String(meUser.line_id).toUpperCase() === kensaLine;
+
     if (path === "/api/change-password" && method === "POST") {
       const uid = Number(authHeader.replace("Bearer mock-token-", ""));
       const me = db.users.find((x) => x.id === uid);
@@ -680,7 +691,22 @@
           row[`date_${baseStg}`] = inv.updated_at;
         }
       });
-      return makeJsonRes({ matrix: Object.values(lotMap) });
+      const moves = db.history
+        .filter((h) => lotMap[h.po_id])
+        .map((h) => {
+          const uObj = db.users.find((x) => x.id === h.user_id);
+          return {
+            po_id: h.po_id,
+            from_stage: String(h.from_stage).toUpperCase(),
+            to_stage: String(h.to_stage).toUpperCase(),
+            qty: h.qty,
+            type: h.type,
+            timestamp: h.timestamp,
+            by_name: uObj ? uObj.full_name : "",
+          };
+        })
+        .sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp)));
+      return makeJsonRes({ matrix: Object.values(lotMap), moves });
     }
 
     if (path === "/api/leader/pending" && method === "GET") {
@@ -772,7 +798,7 @@
         }
         db.history.unshift({
           timestamp: nowUTCString(),
-          user_id: body.user_id || 1,
+          user_id: meUser ? meUser.id : 1,
           po_id: lotNo,
           from_stage: fromStg,
           to_stage: nextStg,
@@ -800,7 +826,7 @@
         }
         db.history.unshift({
           timestamp: nowUTCString(),
-          user_id: body.user_id || 1,
+          user_id: meUser ? meUser.id : 1,
           po_id: lotNo,
           from_stage: fromStg,
           to_stage: "KHO_NG",
@@ -814,6 +840,9 @@
     }
 
     if (path === "/api/ng/list" && method === "GET") {
+      if (!meUser || (meUser.role !== "ADMIN" && !isKensaLeader)) {
+        return makeJsonRes({ error: "Bạn không có quyền thực hiện thao tác này!" }, 403);
+      }
       const list = db.inventory
         .filter(
           (i) =>
@@ -831,6 +860,9 @@
     }
 
     if (path === "/api/ng/resolve" && method === "POST") {
+      if (!isKensaLeader) {
+        return makeJsonRes({ error: "Chỉ Leader line Kiểm tra được xử lý hàng NG!" }, 403);
+      }
       const lotNo = body.lot_number;
       const rawStg = String(body.current_stage || "")
         .toUpperCase()
@@ -867,7 +899,7 @@
         }
         db.history.unshift({
           timestamp: nowUTCString(),
-          user_id: body.user_id || 1,
+          user_id: meUser ? meUser.id : 1,
           po_id: lotNo,
           from_stage: ngStg,
           to_stage: retStg,
@@ -892,7 +924,7 @@
         }
         db.history.unshift({
           timestamp: nowUTCString(),
-          user_id: body.user_id || 1,
+          user_id: meUser ? meUser.id : 1,
           po_id: lotNo,
           from_stage: ngStg,
           to_stage: "SCRAP_NG",
@@ -933,6 +965,7 @@
         <button type="button" onclick="mockQuickLogin('LD_BARRY')" style="padding:2px 7px; border-radius:4px; border:1px solid #ca8a04; background:#fff; cursor:pointer;">Leader BARI</button>
         <button type="button" onclick="mockQuickLogin('LD_NC')" style="padding:2px 7px; border-radius:4px; border:1px solid #ca8a04; background:#fff; cursor:pointer;">Leader NC</button>
         <button type="button" onclick="mockQuickLogin('LD_ASSY')" style="padding:2px 7px; border-radius:4px; border:1px solid #ca8a04; background:#fff; cursor:pointer;">Leader ASSY</button>
+        <button type="button" onclick="mockQuickLogin('LD_KENSA')" style="padding:2px 7px; border-radius:4px; border:1px solid #ca8a04; background:#fff; cursor:pointer;">Leader KENSA</button>
       </div>
       <div style="display:flex; gap:6px;">
         <button type="button" onclick="mockResetData()" style="padding:3px 8px; border-radius:4px; border:1px solid #b45309; background:#fef3c7; color:#92400e; cursor:pointer; font-weight:600;">🔄 Khôi phục dữ liệu mẫu</button>
@@ -946,7 +979,11 @@
     const db = loadDB();
     const u = db.users.find((x) => x.username === username);
     if (!u) return;
-    localStorage.setItem("ems_user", JSON.stringify(u));
+    const { password_hash, ...safeUser } = u;
+    localStorage.setItem(
+      "ems_user",
+      JSON.stringify({ ...safeUser, token: "mock-token-" + u.id }),
+    );
     window.location.reload();
   };
 

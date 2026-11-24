@@ -614,6 +614,19 @@ select:focus,
   pointer-events: none;
   box-shadow: 0 3px 10px #19395833;
 }
+/* Tooltip nhiều dòng (lịch sử chuyển, NG theo công đoạn) */
+.has-tooltip.tip-multi:hover::after {
+  white-space: pre-line;
+  text-align: left;
+  width: max-content;
+  max-width: 340px;
+  line-height: 1.45;
+}
+/* Vài dòng đầu bảng: hiện tooltip phía dưới để không bị cắt mất */
+tbody tr:nth-child(-n + 3) .has-tooltip.tip-multi:hover::after {
+  bottom: auto;
+  top: calc(100% + 5px);
+}
 
 /* Giao diện Mobile Leader */
 .mobile-nav,
