@@ -188,9 +188,18 @@ function isAllowed(auth, method, path) {
   if (auth.role === "ADMIN") return true;
   if (auth.role === "LEADER") {
     if (method === "POST" && path === "/api/move") return true;
+    // Xử lý NG: chỉ Leader line Kensa, kiểm tiếp trong handler (cần đọc Stages_Config)
+    if (method === "POST" && path === "/api/ng/resolve") return true;
     return (
       method === "GET" &&
-      ["/api/stages", "/api/products", "/api/leader/pending", "/api/history"].includes(path)
+      [
+        "/api/stages",
+        "/api/products",
+        "/api/leader/pending",
+        "/api/history",
+        "/api/dashboard/matrix",
+        "/api/ng/list",
+      ].includes(path)
     );
   }
   return false;
@@ -349,6 +358,23 @@ async function getOrInitStages(env) {
   ).all();
 
   return results && results.length > 0 ? results : DEFAULT_STAGES;
+}
+
+// Line Kensa = line của công đoạn Kiểm tra (id KIEM_TRA, hoặc tên "Kiểm tra").
+// Mọi NG gom về kho NG của line này, chỉ Leader line này được xử lý.
+async function getKensaLine(env) {
+  const stages = await getOrInitStages(env);
+  const norm = (s) =>
+    String(s || "")
+      .normalize("NFD")
+      .replace(/[̀-ͯ]/g, "")
+      .replace(/đ/gi, "d")
+      .toLowerCase()
+      .trim();
+  const hub =
+    stages.find((s) => String(s.id).toUpperCase() === "KIEM_TRA") ||
+    stages.find((s) => norm(s.stage_name) === "kiem tra");
+  return hub ? String(hub.line_id || "").toUpperCase() : "KENSA";
 }
 
 export default {
@@ -1207,6 +1233,9 @@ export default {
       // 8. API DANH SÁCH NG & XỬ LÝ HÀNG NG (SCRAP / REWORK)
       // ====================================================
       if (path === "/api/ng/list" && method === "GET") {
+        if (auth.role === "LEADER" && auth.line !== (await getKensaLine(env))) {
+          return jsonResponse({ error: "Bạn không có quyền thực hiện thao tác này!" }, 403);
+        }
         const { results } = await env.DB.prepare(`
           SELECT
             i.lot_number,
@@ -1227,6 +1256,9 @@ export default {
       }
 
       if (path === "/api/ng/resolve" && method === "POST") {
+        if (auth.role !== "LEADER" || auth.line !== (await getKensaLine(env))) {
+          return jsonResponse({ error: "Chỉ Leader line Kiểm tra được xử lý hàng NG!" }, 403);
+        }
         const body = await request.json();
         const lot_num = String(body.lot_number || body.po_id || "").trim();
         const rawStage = String(
@@ -1368,6 +1400,10 @@ export default {
           if (lineStages.length === 0) lineStages.push(auth.line);
           lineFilter = `WHERE REPLACE(UPPER(t.from_stage), '_NG', '') IN (${lineStages.map(() => "?").join(",")})`;
           lineBinds = lineStages;
+          // Line Kensa giữ kho NG chung: thấy cả NG đổ về và các lần xử lý (trả về / hủy)
+          if (auth.line === (await getKensaLine(env))) {
+            lineFilter += ` OR t.type IN ('NG', 'REWORK', 'SCRAP')`;
+          }
         }
         const { results } = await env.DB.prepare(`
           SELECT

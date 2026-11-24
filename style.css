@@ -309,12 +309,16 @@ select:focus,
   gap: 8px;
 }
 .nav-logo {
-  height: 30px;
+  height: 34px;
   width: auto;
   flex-shrink: 0;
   background: #fff;
-  border-radius: 5px;
-  padding: 2px;
+  border-radius: 50%;
+  padding: 1px;
+}
+/* Tab Tổng kết của Leader: bảng rộng nên dùng hết chiều ngang màn hình */
+#leader-screen .content-mobile:has(#tab-summary-leader.active) {
+  max-width: none;
 }
 .nav-user {
   font-size: 12.5px;
@@ -906,9 +910,54 @@ tbody tr:nth-child(-n + 3) .has-tooltip.tip-multi:hover::after {
   font-size: 13px;
 }
 #leader-screen.admin-view #tab-action button,
-#leader-screen.admin-view #tab-action input {
+#leader-screen.admin-view #tab-action input,
+#leader-screen.admin-view #tab-ng-kensa button {
   pointer-events: none;
   opacity: 0.5;
+}
+
+/* Thanh tab Leader: nhiều tab thì cuộn ngang, không vỡ màn hình */
+.tabs-mobile {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.tabs-mobile .tab-btn-mobile {
+  flex: 1 0 auto;
+  padding-left: 10px;
+  padding-right: 10px;
+}
+
+/* ===== Kho NG Kensa ===== */
+.ng-card {
+  background: var(--white);
+  border: 1px solid #fecdd3;
+  border-left: 4px solid var(--maroon);
+  border-radius: 8px;
+  padding: 12px;
+  margin-bottom: 10px;
+}
+.ng-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.ng-card-lot {
+  font-weight: 700;
+  color: var(--navy);
+}
+.ng-card-from {
+  font-size: 13px;
+  color: var(--gray-dark);
+  margin-bottom: 10px;
+}
+.ng-card-actions {
+  display: flex;
+  gap: 8px;
+}
+.ng-card-actions .btn {
+  flex: 1;
 }
 
 /* ===== Giới hạn 100 LOT, gợi ý REWORK ===== */
@@ -988,35 +1037,43 @@ tbody tr:nth-child(-n + 3) .has-tooltip.tip-multi:hover::after {
   }
 
   /* Bảng: cuộn trong khung, header và cột Số LOT dính */
-  #matrix-table-container {
+  #matrix-table-container,
+  #leader-matrix-container {
     max-height: 70dvh;
     overflow: auto;
     -webkit-overflow-scrolling: touch;
   }
-  #matrix-table-container .col-hide-phone {
+  #matrix-table-container .col-hide-phone,
+  #leader-matrix-container .col-hide-phone {
     display: none;
   }
   #matrix-table-container .matrix-table th,
-  #matrix-table-container .matrix-table td {
+  #leader-matrix-container .matrix-table th,
+  #matrix-table-container .matrix-table td,
+  #leader-matrix-container .matrix-table td {
     padding: 5px 6px;
     font-size: 11px;
   }
-  #matrix-table-container thead th {
+  #matrix-table-container thead th,
+  #leader-matrix-container thead th {
     position: sticky;
     top: 0;
     z-index: 2;
   }
-  #matrix-table-container thead tr:nth-child(2) th {
+  #matrix-table-container thead tr:nth-child(2) th,
+  #leader-matrix-container thead tr:nth-child(2) th {
     top: 26px;
   }
-  #matrix-table-container .col-lot {
+  #matrix-table-container .col-lot,
+  #leader-matrix-container .col-lot {
     position: sticky;
     left: 0;
     z-index: 1;
     background: #ffffff;
     box-shadow: 2px 0 0 rgba(0, 0, 0, 0.08);
   }
-  #matrix-table-container thead th.col-lot {
+  #matrix-table-container thead th.col-lot,
+  #leader-matrix-container thead th.col-lot {
     z-index: 3;
     background: #edf2f7;
   }

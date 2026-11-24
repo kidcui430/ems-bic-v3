@@ -108,7 +108,7 @@ function confirmDialog(message, { okText = "Xác nhận", cancelText = "Hủy", 
 }
 
 // Hộp nhập liệu nhỏ: trả về {name: value} hoặc null nếu Hủy.
-// fields: [{ name, label, type, value, disabled, min }]
+// fields: [{ name, label, type, value, disabled, min, max, required, options }] (type "select" dùng options)
 function formDialog(title, fields, { okText = "Lưu", cancelText = "Hủy" } = {}) {
   return new Promise((resolve) => {
     const previouslyFocused = document.activeElement;
@@ -129,10 +129,25 @@ function formDialog(title, fields, { okText = "Lưu", cancelText = "Hủy" } = {
       g.className = "input-group";
       const lb = document.createElement("label");
       lb.textContent = f.label;
-      const inp = document.createElement("input");
-      inp.type = f.type || "text";
-      inp.value = f.value ?? "";
+      let inp;
+      if (f.type === "select") {
+        // options: [{ value, label }]
+        inp = document.createElement("select");
+        (f.options || []).forEach((o) => {
+          const opt = document.createElement("option");
+          opt.value = o.value;
+          opt.textContent = o.label;
+          inp.appendChild(opt);
+        });
+        inp.value = f.value ?? "";
+      } else {
+        inp = document.createElement("input");
+        inp.type = f.type || "text";
+        inp.value = f.value ?? "";
+      }
       if (f.min != null) inp.min = f.min;
+      if (f.max != null) inp.max = f.max;
+      if (f.required) inp.required = true;
       if (f.disabled) inp.disabled = true;
       lb.htmlFor = inp.id = "fd-" + f.name;
       g.append(lb, inp);
@@ -406,13 +421,15 @@ function navigateToRoleScreen() {
       fillLeaderLineLabel(currentUser.line_id);
       switchTab("leader", "tab-wip");
       fetchPendingPOs();
+      fetchProductsList();
+      toggleKensaTab();
     });
 
     if (currentUser.line_id === "ASSY") {
       document.getElementById("btn-outsource")?.classList.remove("hidden");
     }
 
-    leaderPollingInterval = setInterval(fetchPendingPOs, 5000);
+    leaderPollingInterval = setInterval(leaderPollTick, 5000);
   }
 }
 
@@ -473,14 +490,26 @@ window.openLineView = function (lineId) {
   if (poSelect) poSelect.innerHTML = '<option value="">-- Đang tải dữ liệu --</option>';
   switchTab("leader", "tab-wip");
   fetchPendingPOs();
-  leaderPollingInterval = setInterval(fetchPendingPOs, 5000);
+  toggleKensaTab();
+  leaderPollingInterval = setInterval(leaderPollTick, 5000);
 };
+
+// Leader tự làm mới: tồn của line; kho NG nếu là Kensa; bảng tổng kết nếu đang mở (thưa hơn)
+let leaderPollCount = 0;
+function leaderPollTick() {
+  fetchPendingPOs();
+  const active = document.querySelector("#leader-screen .tab-content.active");
+  if (isKensaView() && active?.id === "tab-ng-kensa") fetchKensaNG();
+  leaderPollCount++;
+  if (active?.id === "tab-summary-leader" && leaderPollCount % 2 === 0) fetchMatrixReport();
+}
 
 window.closeLineView = function () {
   adminViewLine = null;
   if (leaderPollingInterval) clearInterval(leaderPollingInterval);
   document.getElementById("leader-screen").classList.remove("admin-view");
   document.getElementById("btn-outsource")?.classList.add("hidden");
+  document.getElementById("btn-tab-ng-kensa")?.classList.add("hidden");
   leaderPOsCache = [];
   lastPendingDataString = "";
   navigateToRoleScreen();
@@ -582,6 +611,11 @@ window.switchTab = function (role, tabId, btnElement) {
   }
   if (role === "admin" && tabId === "tab-history") fetchHistoryLog();
   if (role === "leader" && tabId === "tab-history-leader") fetchHistoryLog();
+  if (role === "leader" && tabId === "tab-ng-kensa") fetchKensaNG();
+  if (role === "leader" && tabId === "tab-summary-leader") {
+    if (productsCache.length === 0) fetchProductsList();
+    fetchMatrixReport();
+  }
 };
 
 // ==========================================
@@ -620,6 +654,8 @@ async function loadNGDropdownsThorough() {
   renderStagesTable();
   fillLineViewSelect();
 
+  // Danh sách NG cho tab NG của Admin (Leader Kensa dùng fetchKensaNG)
+  if (!currentUser || currentUser.role !== "ADMIN") return;
   try {
     const ngRes = await apiFetch(`${API_BASE_URL}/api/ng/list?t=${Date.now()}`, {
       cache: "no-store",
@@ -1892,27 +1928,175 @@ function renderNGSummaryFromMatrix() {
         <th>Ngày</th>
         <th>Số LOT</th>
         <th>Mã Hàng</th>
-        <th>Tại Công Đoạn</th>
+        <th>NG Từ Công Đoạn</th>
         <th>SL NG</th>
-        <th>Chọn</th>
       </tr>
     </thead>
     <tbody>`;
 
   ngItems.forEach((item) => {
-    html += `<tr style="cursor:pointer;" data-po="${esc(item.po_number)}" data-stage="${esc(item.stage_id)}" data-qty="${esc(item.ng_qty)}" onclick="prefillNGForm(this.dataset.po, this.dataset.stage, Number(this.dataset.qty))">
+    html += `<tr>
       <td>${formatDateVN(item.production_date)}</td>
       <td style="font-weight:bold; color:var(--navy);">${esc(item.po_number)}</td>
       <td>${esc(item.product_code)}</td>
       <td style="font-weight:600;">${esc(item.stage_name)}</td>
       <td><span class="badge-ng">${item.ng_qty}</span></td>
-      <td><button type="button" class="btn-icon btn-icon-edit">Xử lý</button></td>
     </tr>`;
   });
 
   html += `</tbody></table>`;
   container.innerHTML = html;
 }
+
+// ==========================================
+// KHO NG KENSA: Leader line Kiểm tra xử lý NG của mọi line
+// ==========================================
+let kensaNgCache = [];
+
+function isKensaView() {
+  return String(effectiveLine()).toUpperCase() === getKensaLine();
+}
+
+// Hiện/ẩn tab "Kho NG" theo line đang xem
+function toggleKensaTab() {
+  const show = isKensaView();
+  document.getElementById("btn-tab-ng-kensa")?.classList.toggle("hidden", !show);
+  if (show) fetchKensaNG();
+}
+
+// Các công đoạn trong lộ trình của mã hàng (theo thứ tự)
+function productRouteStages(productCode) {
+  const product = productsCache.find(
+    (p) => String(p.product_code || "").toUpperCase() === String(productCode || "").toUpperCase(),
+  );
+  if (!product) return [];
+  try {
+    const steps = JSON.parse(product.routing_map || "[]");
+    return Array.isArray(steps)
+      ? steps.map((st) => String(st.stage_id || "").toUpperCase()).filter(Boolean)
+      : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+async function fetchKensaNG() {
+  if (!isKensaView()) return;
+  try {
+    const res = await apiFetch(`${API_BASE_URL}/api/ng/list?t=${Date.now()}`, { cache: "no-store" });
+    if (!res.ok) return;
+    const data = await res.json();
+    kensaNgCache = (data.data || [])
+      .filter((r) => Number(r.ng_qty) > 0)
+      .sort((a, b) =>
+        String(a.lot_number).localeCompare(String(b.lot_number), "vi", { numeric: true }),
+      );
+    renderKensaNG();
+  } catch (e) {
+    console.error("Lỗi tải kho NG Kensa:", e);
+  }
+}
+
+function renderKensaNG() {
+  const box = document.getElementById("kensa-ng-list");
+  const countEl = document.getElementById("kensa-ng-count");
+  const total = kensaNgCache.reduce((s, r) => s + (Number(r.ng_qty) || 0), 0);
+  if (countEl) countEl.textContent = total;
+  if (!box) return;
+  if (kensaNgCache.length === 0) {
+    box.innerHTML = `<p style="padding:20px; text-align:center; color:var(--green); font-weight:600;">Kho NG đang trống.</p>`;
+    return;
+  }
+  box.innerHTML = kensaNgCache
+    .map(
+      (r, i) => `<div class="ng-card">
+        <div class="ng-card-head">
+          <span class="ng-card-lot">${esc(r.lot_number)} · ${esc(r.product_code)}</span>
+          <span class="badge-ng" style="font-size:15px;">${esc(r.ng_qty)}</span>
+        </div>
+        <div class="ng-card-from">NG từ công đoạn: <strong>${esc(getStageNameById(r.stage_id))}</strong> (line ${esc(lineLabel(globalStages.find((s) => String(s.id).toUpperCase() === String(r.stage_id).toUpperCase())?.line_id || "-"))})</div>
+        <div class="ng-card-actions">
+          <button type="button" class="btn btn-secondary" data-idx="${i}" onclick="kensaResolveNG(Number(this.dataset.idx), 'REWORK')">↩ Trả về làm lại</button>
+          <button type="button" class="btn btn-danger" data-idx="${i}" onclick="kensaResolveNG(Number(this.dataset.idx), 'SCRAP')">🗑 Tiêu hủy</button>
+        </div>
+      </div>`,
+    )
+    .join("");
+}
+
+window.kensaResolveNG = async function (idx, action) {
+  if (adminViewLine) return; // Admin chỉ xem
+  const item = kensaNgCache[idx];
+  if (!item) return;
+  const maxQty = Number(item.ng_qty) || 0;
+  const fromStage = String(item.stage_id).toUpperCase();
+
+  const fields = [
+    { name: "qty", label: `Số lượng (tối đa ${maxQty})`, type: "number", value: maxQty, min: 1, max: maxQty, required: true },
+  ];
+  if (action === "REWORK") {
+    // Gợi ý: trả về đúng công đoạn đã báo NG; danh sách theo lộ trình mã hàng
+    let route = productRouteStages(item.product_code);
+    if (route.length === 0) route = globalStages.map((s) => String(s.id).toUpperCase());
+    fields.push({
+      name: "return_stage",
+      label: "Trả về công đoạn nào để làm lại?",
+      type: "select",
+      options: route.map((id) => ({ value: id, label: getStageNameById(id) })),
+      value: route.includes(fromStage) ? fromStage : route[0],
+      required: true,
+    });
+  }
+  const title =
+    action === "REWORK"
+      ? `Trả về làm lại: LOT ${item.lot_number} (NG từ ${getStageNameById(fromStage)})`
+      : `Tiêu hủy: LOT ${item.lot_number} (NG từ ${getStageNameById(fromStage)})`;
+  const out = await formDialog(title, fields, { okText: "Tiếp tục" });
+  if (!out) return;
+
+  const qty = parseInt(out.qty) || 0;
+  if (qty <= 0 || qty > maxQty) return notify(`Số lượng phải từ 1 đến ${maxQty}!`);
+  const returnStage = action === "REWORK" ? out.return_stage : null;
+  if (action === "REWORK" && !returnStage) return notify("Vui lòng chọn công đoạn trả về!");
+
+  const actionText =
+    action === "SCRAP"
+      ? `TIÊU HỦY ${qty} sản phẩm`
+      : `TRẢ VỀ ${qty} sản phẩm về công đoạn ${getStageNameById(returnStage)}`;
+  if (
+    !(await confirmDialog(`LOT ${item.lot_number} (NG từ ${getStageNameById(fromStage)}):\n➔ ${actionText}?`, {
+      okText: "Xác nhận",
+      danger: action === "SCRAP",
+    }))
+  ) {
+    return;
+  }
+
+  try {
+    const res = await apiFetch(`${API_BASE_URL}/api/ng/resolve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        lot_number: item.lot_number,
+        current_stage: fromStage,
+        qty,
+        action,
+        return_stage: returnStage,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) {
+      notify(action === "SCRAP" ? "Đã tiêu hủy hàng NG." : "Đã trả hàng NG về công đoạn làm lại.");
+      await fetchKensaNG();
+      lastPendingDataString = "";
+      fetchPendingPOs();
+    } else {
+      notify("Lỗi khi xử lý NG: " + (data.error || "API chưa phản hồi"));
+    }
+  } catch (e) {
+    notify("Lỗi kết nối máy chủ API khi xử lý hàng NG!");
+  }
+};
 
 const formResolveNG = document.getElementById("form-resolve-ng");
 if (formResolveNG) {
@@ -2057,12 +2241,20 @@ function stageDisplayName(stageId) {
 function formatDateTimeVN(dbTime, short = false) {
   if (!dbTime) return "";
   try {
-    const opts = short
-      ? { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }
-      : { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" };
-    return new Date(String(dbTime).replace(" ", "T") + "Z")
-      .toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh", hour12: false, ...opts })
-      .replace(",", "");
+    const parts = {};
+    new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Asia/Ho_Chi_Minh",
+      hour12: false,
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    })
+      .formatToParts(new Date(String(dbTime).replace(" ", "T") + "Z"))
+      .forEach((p) => (parts[p.type] = p.value));
+    const date = short ? `${parts.day}/${parts.month}` : `${parts.day}/${parts.month}/${parts.year}`;
+    return `${date} ${parts.hour}:${parts.minute}`;
   } catch (e) {
     return String(dbTime);
   }
@@ -2202,6 +2394,10 @@ async function fetchMatrixReport() {
 
     rows.sort(compareLotRows);
     currentMatrixData = { columns, rows };
+    if (currentUser.role !== "ADMIN" || adminViewLine) {
+      renderLeaderSummary();
+      return;
+    }
     filterMatrix();
     renderPOManageTable();
     renderNGSummaryFromMatrix();
@@ -2209,6 +2405,22 @@ async function fetchMatrixReport() {
     console.error("Lỗi tải bảng Matrix:", error);
   }
 }
+
+// Tab Tổng kết của Leader: cùng bảng ma trận như Admin, chỉ xem
+window.renderLeaderSummary = function () {
+  if (!currentMatrixData) return;
+  const code = (document.getElementById("leader-sum-code")?.value || "").trim().toUpperCase();
+  const lot = (document.getElementById("leader-sum-lot")?.value || "").trim().toUpperCase();
+  const rows = currentMatrixData.rows.filter(
+    (r) =>
+      (!code || String(r.product_code || "").toUpperCase().includes(code)) &&
+      (!lot || String(r.po_number || "").toUpperCase().includes(lot)),
+  );
+  const visible = code || lot ? rows : rows.slice(0, MATRIX_DEFAULT_LIMIT);
+  const container = document.getElementById("leader-matrix-container");
+  if (container) setLimitNote(container, "leader-matrix-limit-note", visible.length, rows.length);
+  renderMatrixTable(visible, "leader-matrix-container");
+};
 
 window.setQuickDateFilter = function (mode) {
   const fromEl = document.getElementById("search-date-from");

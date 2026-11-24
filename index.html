@@ -105,7 +105,7 @@
         </button>
         <div class="nav-brand">
           <img
-            src="logo192.png"
+            src="logo-nav.png"
             class="nav-logo"
             alt="BIC"
             onerror="this.remove()"
@@ -536,10 +536,17 @@
                     color: var(--muted);
                   "
                 >
-                  Chọn LOT đang có hàng lỗi NG để quyết định Báo Hủy (SCRAP)
-                  hoặc Đưa Về Công Đoạn Cũ Làm Lại (REWORK).
+                  NG của mọi line được gom về
+                  <strong>kho NG của line Kiểm tra (Kensa)</strong>. Leader
+                  line Kiểm tra là người quyết định Trả về công đoạn làm lại
+                  (REWORK) hoặc Tiêu hủy (SCRAP) trên màn hình Leader, tab
+                  "Kho NG". Admin chỉ theo dõi ở đây.
                 </p>
-                <form id="form-resolve-ng">
+                <p class="field-hint">
+                  Muốn xem màn hình Kho NG: ở tab Báo Cáo chọn "Xem các Line…" →
+                  Line Kiểm tra.
+                </p>
+                <form id="form-resolve-ng" class="hidden">
                   <div class="input-group">
                     <label for="ng-po-select">1. Chọn LOT có hàng NG</label>
                     <select
@@ -630,8 +637,8 @@
                     margin-bottom: 10px;
                   "
                 >
-                  Bấm vào dòng bất kỳ để điền nhanh thông tin sang biểu mẫu xử
-                  lý bên trái.
+                  Số NG đang nằm trong kho NG Kiểm tra, chia theo công đoạn đã
+                  báo NG.
                 </p>
                 <div
                   id="ng-summary-list-container"
@@ -1008,7 +1015,7 @@
       </div>
       <header class="navbar mobile-nav">
         <img
-          src="logo192.png"
+          src="logo-nav.png"
           class="nav-logo"
           alt="BIC"
           onerror="this.remove()"
@@ -1058,6 +1065,23 @@
           onclick="switchTab('leader', 'tab-history-leader', this)"
         >
           Lịch Sử Giao
+        </button>
+        <button
+          type="button"
+          class="tab-btn-mobile hidden"
+          id="btn-tab-ng-kensa"
+          data-tab="tab-ng-kensa"
+          onclick="switchTab('leader', 'tab-ng-kensa', this)"
+        >
+          Kho NG (<span id="kensa-ng-count">0</span>)
+        </button>
+        <button
+          type="button"
+          class="tab-btn-mobile"
+          data-tab="tab-summary-leader"
+          onclick="switchTab('leader', 'tab-summary-leader', this)"
+        >
+          Tổng kết
         </button>
       </div>
 
@@ -1294,6 +1318,57 @@
                 </tr>
               </tbody>
             </table>
+          </div>
+        </div>
+
+        <!-- 5. TAB KHO NG (chỉ Leader line Kiểm tra) -->
+        <div id="tab-ng-kensa" class="tab-content hidden" style="order: 5">
+          <h3 style="color: var(--maroon); margin-bottom: 6px">
+            Kho NG Kiểm Tra
+          </h3>
+          <p class="field-hint" style="margin-bottom: 12px">
+            NG của mọi line đều đổ về đây. Kiểm tra rồi quyết định trả về công
+            đoạn nào để làm lại, hoặc tiêu hủy.
+          </p>
+          <p class="admin-view-note">
+            Admin đang ở chế độ chỉ xem, không xử lý NG.
+          </p>
+          <div id="kensa-ng-list">
+            <p style="padding: 12px">Đang tải...</p>
+          </div>
+        </div>
+
+        <!-- 6. TAB TỔNG KẾT (mọi Leader, chỉ xem) -->
+        <div
+          id="tab-summary-leader"
+          class="tab-content hidden"
+          style="order: 6"
+        >
+          <h3 style="color: var(--navy); margin-bottom: 10px">
+            Tổng Kết Tiến Độ Các Line
+          </h3>
+          <div style="display: flex; gap: 8px; margin-bottom: 10px">
+            <input
+              type="text"
+              id="leader-sum-code"
+              class="search-input"
+              placeholder="🔍 Mã hàng..."
+              oninput="renderLeaderSummary()"
+              autocomplete="off"
+              style="flex: 1; min-width: 0; text-transform: uppercase"
+            />
+            <input
+              type="text"
+              id="leader-sum-lot"
+              class="search-input"
+              placeholder="🔍 Số LOT..."
+              oninput="renderLeaderSummary()"
+              autocomplete="off"
+              style="flex: 1; min-width: 0; text-transform: uppercase"
+            />
+          </div>
+          <div id="leader-matrix-container" style="overflow-x: auto">
+            <p style="padding: 12px">Đang tải...</p>
           </div>
         </div>
       </main>
