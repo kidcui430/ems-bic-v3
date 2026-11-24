@@ -2011,8 +2011,11 @@ function renderKensaNG() {
     .map(
       (r, i) => `<div class="ng-card">
         <div class="ng-card-head">
-          <span class="ng-card-lot">${esc(r.lot_number)} · ${esc(r.product_code)}</span>
-          <span class="badge-ng" style="font-size:15px;">${esc(r.ng_qty)}</span>
+          <div>
+            <div class="ng-card-code">${esc(r.product_code)}</div>
+            <div class="ng-card-lot">LOT: ${esc(r.lot_number)}</div>
+          </div>
+          <div class="ng-card-qty"><span>${esc(r.ng_qty)}</span><small>NG</small></div>
         </div>
         <div class="ng-card-from">NG từ công đoạn: <strong>${esc(getStageNameById(r.stage_id))}</strong> (line ${esc(lineLabel(globalStages.find((s) => String(s.id).toUpperCase() === String(r.stage_id).toUpperCase())?.line_id || "-"))})</div>
         <div class="ng-card-actions">
