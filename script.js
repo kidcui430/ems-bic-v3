@@ -733,7 +733,7 @@ window.moveStageOrder = async function (index, direction) {
   renderStagesTable();
   renderMasterTable(productsCache);
   if (currentMatrixData) {
-    currentMatrixData.columns = [...globalStages];
+    currentMatrixData.columns = orderStagesByRouting(globalStages, productsCache);
     filterMatrix();
   }
 
@@ -854,7 +854,7 @@ window.deleteStage = async function (stageId) {
     }
     await loadNGDropdownsThorough();
     if (currentMatrixData) {
-      currentMatrixData.columns = [...globalStages];
+      currentMatrixData.columns = orderStagesByRouting(globalStages, productsCache);
       filterMatrix();
     }
     notify(`Đã xóa công đoạn ${stg.stage_name} (${stg.id}) trên D1.`);
@@ -935,7 +935,7 @@ if (formStageManager) {
       }
       renderMasterTable(productsCache);
       if (currentMatrixData) {
-        currentMatrixData.columns = [...globalStages];
+        currentMatrixData.columns = orderStagesByRouting(globalStages, productsCache);
         filterMatrix();
       }
     } catch (err) {
@@ -1364,6 +1364,11 @@ async function fetchProductsList() {
     const data = await response.json();
     productsCache = Array.isArray(data.products) ? data.products : [];
     routingTimesCache = {};
+    // Lộ trình vừa nạp xong thì sắp lại cột bảng báo cáo
+    if (currentMatrixData) {
+      currentMatrixData.columns = orderStagesByRouting(globalStages, productsCache);
+      filterMatrix();
+    }
   } catch (e) {
     console.error("Lỗi tải danh sách mã hàng:", e);
   }
@@ -2015,8 +2020,57 @@ function setLimitNote(container, noteId, shown, total) {
   }
 }
 
+// Thứ tự cột bảng báo cáo: suy ra từ lộ trình các mã hàng (A đứng trước B nếu có lộ trình đi A -> B),
+// hòa nhau thì theo thứ tự ở tab Công Đoạn. Lộ trình mâu thuẫn (vòng lặp) thì phần còn lại theo tab Công Đoạn.
+function orderStagesByRouting(stages, products) {
+  const ids = stages.map((s) => String(s.id).toUpperCase());
+  const pos = {};
+  ids.forEach((id, i) => (pos[id] = i));
+  const next = {};
+  const indeg = {};
+  ids.forEach((id) => {
+    next[id] = new Set();
+    indeg[id] = 0;
+  });
+  (products || []).forEach((p) => {
+    let steps = [];
+    try {
+      steps = JSON.parse(p.routing_map || "[]");
+    } catch (e) {
+      return;
+    }
+    if (!Array.isArray(steps)) return;
+    const route = steps
+      .map((st) => String(st.stage_id || "").toUpperCase())
+      .filter((id) => id in pos);
+    for (let i = 0; i < route.length - 1; i++) {
+      const a = route[i];
+      const b = route[i + 1];
+      if (a === b || next[a].has(b)) continue;
+      if (next[b].has(a)) {
+        // 2 lộ trình ngược chiều nhau: giữ chiều đúng với thứ tự tab Công Đoạn
+        if (pos[a] > pos[b]) continue;
+        next[b].delete(a);
+        indeg[a]--;
+      }
+      next[a].add(b);
+      indeg[b]++;
+    }
+  });
+  const result = [];
+  const done = new Set();
+  while (result.length < ids.length) {
+    let pick = ids.find((id) => !done.has(id) && indeg[id] <= 0);
+    if (!pick) pick = ids.find((id) => !done.has(id)); // vòng lặp: lấy theo thứ tự tab Công Đoạn
+    done.add(pick);
+    result.push(stages[pos[pick]]);
+    next[pick].forEach((b) => indeg[b]--);
+  }
+  return result;
+}
+
 async function fetchMatrixReport() {
-  if (!currentUser || currentUser.role !== "ADMIN") return;
+  if (!currentUser) return;
   try {
     const response = await apiFetch(
       `${API_BASE_URL}/api/dashboard/matrix?t=${Date.now()}`,
@@ -2025,7 +2079,7 @@ async function fetchMatrixReport() {
     const data = await response.json();
     if (!data.matrix) return;
 
-    const columns = globalStages;
+    const columns = orderStagesByRouting(globalStages, productsCache);
     const rows = data.matrix.map((row) => {
       const stages = {};
       let totalNgAcrossStages = 0;
