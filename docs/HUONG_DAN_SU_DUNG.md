@@ -70,7 +70,8 @@ Nút đăng nhập nhanh có sẵn trên màn hình login ở chế độ mock.
 | Vai trò | Ai | Thấy gì |
 |---|---|---|
 | **ADMIN** | Văn phòng / quản lý (line `ALL`) | 6 tab quản lý, xem màn hình của mọi line (chỉ xem) |
-| **LEADER** | Tổ trưởng từng line | Chỉ line của mình: tồn, giao hàng, lịch sử giao |
+| **LEADER** | Tổ trưởng từng line | Line của mình: tồn, giao hàng, lịch sử giao. Tab **Tổng kết** xem tiến độ mọi line (chỉ xem) |
+| **LEADER line Kiểm tra (Kensa)** | Tổ trưởng Kiểm tra | Như Leader, thêm tab **Kho NG**: người duy nhất quyết định trả về làm lại hoặc tiêu hủy NG |
 
 Đăng nhập sai 5 lần liên tiếp thì tài khoản bị khóa 5 phút.
 
@@ -102,18 +103,18 @@ Trên điện thoại: menu tab nằm ở thanh bên **ẩn**, bấm nút ☰ ho
   - **Xóa:** chỉ khi LOT chưa sản xuất. Đã chuyển công đoạn thì nút Xóa bị mờ.
   - Mọi lần sửa/xóa đều ghi vào lịch sử (`ADJUST`, `DELETE_LOT`).
 
-### 4.4 Xử Lý Hàng NG
-Hàng NG nằm ở "kho NG" của từng công đoạn. Chọn LOT, công đoạn, số lượng, rồi chọn phương án:
-- **SCRAP (Báo hủy):** trừ hẳn khỏi LOT.
-- **REWORK (Làm lại):** trả hàng về một công đoạn để làm lại. App tự gợi ý công đoạn liền trước trong lộ trình.
+### 4.4 Xử Lý Hàng NG (Admin chỉ xem)
+NG của **mọi line** được gom về **kho NG của line Kiểm tra (Kensa)**. Leader line Kiểm tra quyết định trên màn hình Leader, tab **Kho NG** (xem 5.4). Admin không xử lý được nữa (server cũng chặn), tab này chỉ để theo dõi: LOT nào đang có NG, NG từ công đoạn nào, bao nhiêu.
 
-**Trường hợp hay gặp:** công đoạn trước giao 300 cái, công đoạn sau phát hiện lỗi cần trả về:
-1. Leader công đoạn sau bấm giao với số lượng đó là **NG** (không phải PASS).
-2. Admin vào tab này → chọn LOT → công đoạn sau → **REWORK** → chọn công đoạn trước.
-3. Hàng quay về tồn của công đoạn trước, lịch sử ghi lại đầy đủ.
+Muốn xem màn hình Kho NG: tab Báo Cáo → "Xem các Line…" → line Kiểm tra.
+
+Line Kensa được xác định tự động là line của công đoạn `KIEM_TRA` (hoặc công đoạn tên "Kiểm tra"). Đổi line của công đoạn này ở tab Công Đoạn thì quyền xử lý NG chuyển theo.
 
 ### 4.5 Báo Cáo & Tiến Độ (ma trận)
-- Mỗi dòng là 1 LOT, mỗi cột là 1 công đoạn (OK / NG). **Chỉ hiện cột có dữ liệu.**
+- Mỗi dòng là 1 LOT, mỗi cột là 1 công đoạn (OK / NG). **Chỉ hiện cột có dữ liệu** (đang có tồn, có NG, hoặc đã có hàng đi qua).
+- **Thứ tự cột tự theo lộ trình các mã hàng**: công đoạn A đứng trước B nếu có lộ trình đi A → B (ví dụ Bari → Đi GCN → Kiểm tra → Đóng thùng). Công đoạn không nằm trong lộ trình nào thì theo thứ tự ở tab Công Đoạn.
+- **Rê chuột vào ô OK** (kể cả ô "-"): thấy số đang tồn và **từng lần đã chuyển đi** (mỗi lần 1 dòng: giờ, số lượng, chuyển tới đâu, ai chuyển).
+- **Cột NG:** NG mọi công đoạn cộng dồn vào cột NG của **Kiểm tra**. Rê chuột vào thấy NG từ công đoạn nào bao nhiêu, và các lần đã xử lý. Cột NG các công đoạn khác hiện "-", rê chuột vào thấy các lần đã báo NG về kho Kiểm tra.
 - Sắp xếp: **ngày mới nhất lên đầu, trong cùng ngày LOT tăng dần** (`-01`, `-02`…).
 - Khi chưa lọc, chỉ hiện **100 LOT mới nhất**. Lọc theo Số LOT / Mã hàng / ngày để xem LOT cũ.
 - Ô **Mã hàng** có danh sách tìm nhanh, bấm mũi tên để mở.
@@ -138,13 +139,21 @@ Danh sách LOT đang nằm ở công đoạn của mình, sắp theo LOT tăng d
 1. Chọn LOT (hoặc bấm từ tab tồn).
 2. Nhập số **PASS** và số **NG**. Nút "tối đa" điền nhanh toàn bộ số đang có.
 3. Bấm giao → màn hình **xác nhận** hiện tóm tắt → đồng ý.
-4. PASS chuyển sang công đoạn kế tiếp theo lộ trình; công đoạn cuối chuyển vào **Thành phẩm**. NG chuyển vào kho NG của công đoạn mình.
+4. PASS chuyển sang công đoạn kế tiếp theo lộ trình; công đoạn cuối chuyển vào **Thành phẩm**. NG chuyển về **kho NG của line Kiểm tra** (vẫn ghi rõ NG từ công đoạn của mình).
 
 App kiểm tra tồn ở server: hai người bấm cùng lúc cũng không làm tồn bị âm.
 Danh sách tự làm mới mỗi 5 giây, LOT đang chọn được giữ nguyên.
 
 ### 5.3 Lịch Sử Giao
-Các lần giao của line mình.
+Các lần giao của line mình. Leader Kiểm tra thấy thêm mọi lần báo NG của các line và các lần xử lý NG.
+
+### 5.4 Kho NG (chỉ Leader line Kiểm tra)
+Mỗi thẻ là 1 LOT + công đoạn đã báo NG + số lượng. Hai nút:
+- **↩ Trả về làm lại (REWORK):** nhập số lượng, chọn công đoạn trả về (danh sách theo lộ trình mã hàng, gợi ý sẵn công đoạn đã báo NG). Hàng quay về tồn công đoạn đó.
+- **🗑 Tiêu hủy (SCRAP):** nhập số lượng, trừ hẳn khỏi LOT.
+
+### 5.5 Tổng kết (mọi Leader)
+Bảng tiến độ giống bảng Báo Cáo của Admin, xem được mọi line, lọc theo mã hàng / số LOT. Chỉ xem, không xuất file.
 
 ---
 
@@ -158,7 +167,8 @@ Các lần giao của line mình.
 | Công đoạn | Thêm MNC, NC (nhóm cùng màu với line), sắp thứ tự, chữ Bari |
 | Mã hàng | Thời gian công đoạn (phút/pcs, tính theo giờ) |
 | Báo cáo | Ẩn cột trống, sắp LOT đúng, giới hạn 100 dòng, cột Tổng giờ, ô tìm mã hàng mới |
-| NG | Gợi ý công đoạn REWORK |
+| NG | NG mọi line gom về kho NG Kiểm tra, chỉ Leader Kensa xử lý (trả về / hủy) |
+| Báo cáo (2) | Cột theo lộ trình, rê chuột xem lịch sử chuyển, tab Tổng kết cho Leader |
 | Admin | Xem màn hình line (chỉ xem) |
 | Điện thoại | Menu kéo bên hông, ẩn bớt lọc/KPI, bảng dính tiêu đề, cho xoay ngang, toast thay `alert` |
 | Tên app | SX-BIC (tiêu đề, PWA) |
@@ -217,7 +227,9 @@ Máy móc, kho nguyên vật liệu, BOM, kế hoạch sản xuất. Thiết k�
 - [ ] Cấp phát PO mới → ra đúng các LOT. Cấp lại cùng PO → bị chặn.
 - [ ] Sửa Tổng SL và Xóa một LOT chưa sản xuất.
 - [ ] Leader giao PASS + NG; tồn ở công đoạn sau tăng đúng.
-- [ ] Admin REWORK hàng NG về công đoạn trước; SCRAP một ít.
+- [ ] Leader Kiểm tra (tab Kho NG) trả về làm lại một ít, tiêu hủy một ít. Admin và leader khác không xử lý được.
+- [ ] Rê chuột ô "-" trên báo cáo thấy lịch sử chuyển; cột NG Kiểm tra cộng đủ NG các line.
+- [ ] Leader mở tab Tổng kết thấy bảng tiến độ.
 - [ ] Báo cáo: số khớp, cột Tổng giờ có số, xuất Excel mở được.
 - [ ] Lịch sử ghi đủ các thao tác trên.
 - [ ] Admin "Xem màn hình Line" không giao hàng được.

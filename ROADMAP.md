@@ -108,6 +108,8 @@ Tách từng module một. Sau mỗi lần tách, mở app kiểm các tab liên
 - [ ] 5.7 Thông báo lot chờ lâu / NG vượt ngưỡng (Cloudflare Cron + Telegram/email).
 - [ ] 5.8 Đa ngôn ngữ vi/ja bằng file chuỗi.
 - [ ] 5.9 Gia công ngoài (GCN) theo routing thay vì cứng trong code.
+- [x] 5.10 NG mọi line gom về kho NG line Kiểm tra (Kensa), chỉ Leader Kensa trả về / hủy. Dữ liệu vẫn lưu `<STAGE>_NG` (không migration).
+- [x] 5.11 Báo cáo: cột theo lộ trình, tooltip lịch sử chuyển từng lần, tab Tổng kết cho Leader, logo BIC trên thanh tiêu đề.
 
 ---
 
