@@ -18,6 +18,7 @@ function applyCors(env) {
 }
 
 const TOKEN_TTL_SECONDS = 12 * 60 * 60; // token sống 12 giờ
+const REMEMBER_TTL_SECONDS = 30 * 24 * 60 * 60; // "Ghi nhớ đăng nhập": 30 ngày
 const PBKDF2_ITERATIONS = 100000; // tối đa Workers cho phép
 const MAX_LOGIN_FAILS = 5;
 const LOCK_SECONDS = 5 * 60;
@@ -160,7 +161,7 @@ async function verifyToken(token, secret) {
 }
 
 // Token chứa: uid, username, role, line, mcp (true = đang phải đổi mật khẩu mặc định), exp
-async function issueToken(user, mustChange, env) {
+async function issueToken(user, mustChange, env, ttl = TOKEN_TTL_SECONDS) {
   return signToken(
     {
       uid: user.id,
@@ -168,7 +169,7 @@ async function issueToken(user, mustChange, env) {
       role: user.role,
       line: String(user.line_id || "").toUpperCase(),
       mcp: Boolean(mustChange),
-      exp: Math.floor(Date.now() / 1000) + TOKEN_TTL_SECONDS,
+      exp: Math.floor(Date.now() / 1000) + ttl,
     },
     env.AUTH_SECRET,
   );
@@ -182,12 +183,21 @@ async function authenticate(request, env) {
 }
 
 // Phân quyền theo vai trò (kiểm ở server, không tin trình duyệt)
+const SHIP_LINE = "ASSY"; // line được giao hàng OK từ kho cho khách
+
 function isAllowed(auth, method, path) {
   if (path === "/api/change-password") return true;
   if (auth.mcp) return false; // chưa đổi mật khẩu mặc định thì không dùng được API khác
   if (auth.role === "ADMIN") return true;
   if (auth.role === "LEADER") {
     if (method === "POST" && path === "/api/move") return true;
+    // Chuyển NG đang giữ tại line sang Kho NG Kensa (kiểm line trong handler)
+    if (method === "POST" && path === "/api/ng/transfer") return true;
+    // Giao hàng cho khách: chỉ Leader line ASSY
+    if (auth.line === SHIP_LINE) {
+      if (method === "POST" && path === "/api/ship") return true;
+      if (method === "GET" && ["/api/customers", "/api/finished", "/api/shipments"].includes(path)) return true;
+    }
     // Xử lý NG: chỉ Leader line Kensa, kiểm tiếp trong handler (cần đọc Stages_Config)
     if (method === "POST" && path === "/api/ng/resolve") return true;
     return (
@@ -225,8 +235,29 @@ async function ensureSchema(env) {
        sort_order INTEGER DEFAULT 0
      )`,
   ).run();
+  // Giao hàng cho khách (Leader ASSY): danh sách khách hàng + phiếu giao theo LOT
+  await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS Customers (
+       id INTEGER PRIMARY KEY AUTOINCREMENT,
+       customer_name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+     )`,
+  ).run();
+  await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS Shipments (
+       id INTEGER PRIMARY KEY AUTOINCREMENT,
+       lot_number TEXT NOT NULL,
+       customer_id INTEGER NOT NULL,
+       qty INTEGER NOT NULL,
+       ship_date TEXT,
+       note TEXT,
+       user_id INTEGER,
+       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+     )`,
+  ).run();
   // Index giúp tra cứu theo LOT/công đoạn và sắp xếp lịch sử nhanh hơn
   const indexes = [
+    `CREATE INDEX IF NOT EXISTS idx_shipments_lot ON Shipments (lot_number)`,
     `CREATE INDEX IF NOT EXISTS idx_inventory_lot_stage ON Inventory (lot_number, stage_id)`,
     `CREATE INDEX IF NOT EXISTS idx_txlog_timestamp ON Transactions_Log (timestamp)`,
   ];
@@ -269,6 +300,18 @@ async function validateRoutingForSave(env, routingStr) {
   const unknown = route.filter((id) => !known.has(id));
   if (unknown.length > 0) {
     return `Lộ trình có công đoạn không tồn tại: ${[...new Set(unknown)].join(", ")}`;
+  }
+  return checkGcnPair(route);
+}
+
+// Gia công ngoài: "Đi GCN" (XUAT_GCN) đứng một mình = hàng đang ở nhà gia công (kiểu 1 bước).
+// "Nhận GCN" (NHAN_GCN) là tùy chọn, nếu có thì phải đi liền ngay sau "Đi GCN" (kiểu 2 bước).
+const GCN_STAGES = ["XUAT_GCN", "NHAN_GCN"];
+function checkGcnPair(route) {
+  for (let i = 0; i < route.length; i++) {
+    if (route[i] === "NHAN_GCN" && route[i - 1] !== "XUAT_GCN") {
+      return "Nhận GCN phải đi liền ngay sau Đi GCN trong lộ trình!";
+    }
   }
   return null;
 }
@@ -466,7 +509,13 @@ export default {
             role: row.role,
             line_id: row.line_id,
             must_change_password: mustChange,
-            token: await issueToken(row, mustChange, env),
+            // Ghi nhớ đăng nhập 30 ngày (trừ khi đang phải đổi mật khẩu mặc định)
+            token: await issueToken(
+              row,
+              mustChange,
+              env,
+              body.remember && !mustChange ? REMEMBER_TTL_SECONDS : TOKEN_TTL_SECONDS,
+            ),
           },
         });
       }
@@ -504,7 +553,15 @@ export default {
         await env.DB.prepare(`UPDATE Users SET password_hash = ? WHERE id = ?`)
           .bind(await hashPassword(newPassword), me.id)
           .run();
-        return jsonResponse({ success: true, token: await issueToken(me, false, env) });
+        return jsonResponse({
+          success: true,
+          token: await issueToken(
+            me,
+            false,
+            env,
+            body.remember ? REMEMBER_TTL_SECONDS : TOKEN_TTL_SECONDS,
+          ),
+        });
       }
 
       // ====================================================
@@ -577,28 +634,53 @@ export default {
           return jsonResponse({ error: "Không tìm thấy mã sản phẩm!" }, 404);
         }
 
+        // Gia công ngoài (GCN) đi THEO LỘ TRÌNH: ... → XUAT_GCN (chờ đi) → NHAN_GCN (đang GCN) → ...
         let next_stage = "THANH_PHAM";
-        if (isOutsource) {
-          next_stage = "XUAT_GCN";
+        const route = parseRouting(product.routing_map);
+        if (!route) {
+          return jsonResponse(
+            { error: "Lộ trình của mã hàng bị trống hoặc hỏng, vui lòng kiểm tra lại ở tab Mã Hàng!" },
+            400,
+          );
+        }
+        const currentIndex = route.indexOf(from_stage);
+        if (currentIndex !== -1) {
+          if (currentIndex < route.length - 1) next_stage = route[currentIndex + 1];
+        } else if (GCN_STAGES.includes(from_stage)) {
+          // LOT cũ bị đẩy vào GCN dù lộ trình không có GCN: trả về đúng luồng
+          // (công đoạn kế tiếp sau công đoạn gốc đã gửi hàng đi), không bao giờ nhảy thẳng vào kho.
+          const origin = await env.DB.prepare(
+            `SELECT from_stage FROM Transactions_Log
+             WHERE po_id = ? AND type = 'PASS' AND UPPER(to_stage) = 'XUAT_GCN'
+             ORDER BY timestamp DESC, id DESC LIMIT 1`,
+          )
+            .bind(lot_num)
+            .first();
+          const originIdx = origin
+            ? route.indexOf(String(origin.from_stage || "").trim().toUpperCase())
+            : -1;
+          if (originIdx === -1) {
+            return jsonResponse(
+              {
+                error: `LOT ${lot_num} đang ở ${from_stage} nhưng lộ trình mã hàng không có gia công ngoài và không xác định được công đoạn gốc. Nhờ Leader Kiểm tra/Admin xử lý (NG → REWORK về công đoạn đúng).`,
+              },
+              400,
+            );
+          }
+          next_stage = originIdx < route.length - 1 ? route[originIdx + 1] : "THANH_PHAM";
         } else {
-          const route = parseRouting(product.routing_map);
-          if (!route) {
-            return jsonResponse(
-              { error: "Lộ trình của mã hàng bị trống hoặc hỏng, vui lòng kiểm tra lại ở tab Mã Hàng!" },
-              400,
-            );
-          }
-          const currentIndex = route.indexOf(from_stage);
-          if (currentIndex !== -1) {
-            if (currentIndex < route.length - 1) next_stage = route[currentIndex + 1];
-          } else if (!["XUAT_GCN", "NHAN_GCN"].includes(from_stage)) {
-            // Công đoạn gia công ngoài được phép nằm ngoài lộ trình (giữ cách chạy cũ).
-            // Mọi công đoạn khác mà không có trong lộ trình thì báo lỗi, không tự đẩy vào kho thành phẩm.
-            return jsonResponse(
-              { error: `Công đoạn ${from_stage} không nằm trong lộ trình của mã hàng này!` },
-              400,
-            );
-          }
+          // Mọi công đoạn khác không có trong lộ trình thì báo lỗi, không tự đẩy vào kho thành phẩm.
+          return jsonResponse(
+            { error: `Công đoạn ${from_stage} không nằm trong lộ trình của mã hàng này!` },
+            400,
+          );
+        }
+        // Client cũ còn gửi is_outsource: chỉ chấp nhận khi bước kế tiếp đúng là Đi GCN
+        if (isOutsource && next_stage !== "XUAT_GCN") {
+          return jsonResponse(
+            { error: "Mã hàng này không có công đoạn Đi GCN ngay sau công đoạn hiện tại trong lộ trình!" },
+            400,
+          );
         }
 
         // Toàn bộ batch chạy trong 1 transaction. Mỗi câu lệnh đều kiểm lại "tồn còn đủ"
@@ -1123,35 +1205,81 @@ export default {
           )
           .filter(Boolean);
 
-        const queryFields = stagesList
-          .map(
-            (st) => `
-              SUM(CASE WHEN UPPER(i.stage_id) = '${st}' THEN i.quantity ELSE 0 END) AS qty_${st.toLowerCase()},
-              SUM(CASE WHEN UPPER(i.stage_id) = '${st}_NG' THEN i.quantity ELSE 0 END) AS ng_${st.toLowerCase()},
-              MAX(CASE WHEN UPPER(i.stage_id) = '${st}' THEN i.updated_at ELSE NULL END) AS date_${st.toLowerCase()}
-            `,
-          )
-          .join(",");
-
-        const { results } = await env.DB.prepare(`
+        // Lấy tồn theo từng (LOT, công đoạn) rồi xoay thành bảng bằng JS.
+        // Không tạo 4 cột/công đoạn trong SQL nữa: D1 giới hạn số cột kết quả, nhiều công đoạn sẽ lỗi.
+        const knownStages = new Set(stagesList);
+        const { results: invRows } = await env.DB.prepare(`
           SELECT
             i.lot_number,
             COALESCE(p.product_code, i.product_id) AS product_code,
             po.month AS production_date,
-            COALESCE(po.total_qty, SUM(i.quantity)) AS total_qty,
-            ${queryFields ? queryFields + "," : ""}
-            SUM(CASE WHEN UPPER(i.stage_id) LIKE '%_NG' OR UPPER(i.stage_id) = 'NG' THEN i.quantity ELSE 0 END) AS total_ng,
-            SUM(CASE WHEN UPPER(i.stage_id) = 'SCRAP_NG' THEN i.quantity ELSE 0 END) AS qty_scrap,
-            SUM(CASE WHEN UPPER(i.stage_id) IN ('THANH_PHAM', 'THÀNH_PHẨM') THEN i.quantity ELSE 0 END) AS qty_done
+            po.total_qty AS po_total,
+            UPPER(i.stage_id) AS st,
+            SUM(i.quantity) AS qty,
+            MAX(i.updated_at) AS upd
           FROM Inventory i
           LEFT JOIN Products p
             ON (CAST(p.id AS TEXT) = CAST(i.product_id AS TEXT) OR UPPER(p.product_code) = UPPER(i.product_id))
           LEFT JOIN Production_Orders po
             ON po.po_number = i.lot_number
           WHERE i.quantity > 0
-          GROUP BY i.lot_number, p.product_code, po.month
-          ORDER BY po.month DESC, i.lot_number DESC
+          GROUP BY i.lot_number, p.product_code, po.month, po.total_qty, UPPER(i.stage_id)
         `).all();
+
+        const lotMap = new Map();
+        for (const r of invRows || []) {
+          const key = `${r.lot_number}|${r.product_code}|${r.production_date}`;
+          let row = lotMap.get(key);
+          if (!row) {
+            row = {
+              lot_number: r.lot_number,
+              product_code: r.product_code,
+              production_date: r.production_date,
+              total_qty: r.po_total,
+              _sum: 0,
+              total_ng: 0,
+              qty_scrap: 0,
+              qty_done: 0,
+              qty_shipped: 0,
+            };
+            lotMap.set(key, row);
+          }
+          const st = String(r.st || "");
+          const qty = Number(r.qty) || 0;
+          row._sum += qty;
+          if (st === "SCRAP_NG") {
+            row.qty_scrap += qty;
+            row.total_ng += qty;
+          } else if (st === "THANH_PHAM" || st === "THÀNH_PHẨM") {
+            row.qty_done += qty;
+          } else if (st === "DA_GIAO") {
+            row.qty_shipped += qty;
+          } else if (st === "NG") {
+            row.total_ng += qty;
+          } else if (st.endsWith("_NGK")) {
+            const base = st.slice(0, -4);
+            row.total_ng += qty;
+            if (knownStages.has(base)) {
+              row[`ngk_${base.toLowerCase()}`] = (row[`ngk_${base.toLowerCase()}`] || 0) + qty;
+            }
+          } else if (st.endsWith("_NG")) {
+            const base = st.slice(0, -3);
+            row.total_ng += qty;
+            if (knownStages.has(base)) {
+              row[`ng_${base.toLowerCase()}`] = (row[`ng_${base.toLowerCase()}`] || 0) + qty;
+            }
+          } else if (knownStages.has(st)) {
+            const k = st.toLowerCase();
+            row[`qty_${k}`] = (row[`qty_${k}`] || 0) + qty;
+            if (!row[`date_${k}`] || String(r.upd) > String(row[`date_${k}`])) row[`date_${k}`] = r.upd;
+          }
+        }
+        const results = [...lotMap.values()]
+          .map(({ _sum, ...row }) => ({ ...row, total_qty: row.total_qty ?? _sum }))
+          .sort((a, b) =>
+            String(b.production_date || "").localeCompare(String(a.production_date || "")) ||
+            String(b.lot_number).localeCompare(String(a.lot_number)),
+          );
 
         // Lịch sử chuyển của các LOT đang hiển thị (cho tooltip ô "-" và NG đã báo)
         const { results: moves } = await env.DB.prepare(`
@@ -1220,6 +1348,12 @@ export default {
               );
               if (cIdx !== -1 && cIdx < rMap.length - 1) {
                 to_stage_name = String(rMap[cIdx + 1].stage_id).toUpperCase();
+              } else if (
+                cIdx === -1 &&
+                GCN_STAGES.includes(String(row.from_stage).toUpperCase())
+              ) {
+                // LOT cũ kẹt ở GCN (lộ trình không có GCN): khi chuyển sẽ trả về đúng luồng
+                to_stage_name = "Trả về đúng lộ trình";
               }
             } catch (e) {}
           }
@@ -1233,26 +1367,100 @@ export default {
       // 8. API DANH SÁCH NG & XỬ LÝ HÀNG NG (SCRAP / REWORK)
       // ====================================================
       if (path === "/api/ng/list" && method === "GET") {
-        if (auth.role === "LEADER" && auth.line !== (await getKensaLine(env))) {
-          return jsonResponse({ error: "Bạn không có quyền thực hiện thao tác này!" }, 403);
-        }
         const { results } = await env.DB.prepare(`
           SELECT
             i.lot_number,
             COALESCE(p.product_code, i.product_id, 'UNKNOWN') AS product_code,
-            REPLACE(UPPER(i.stage_id), '_NG', '') AS stage_id,
+            UPPER(i.stage_id) AS raw_stage,
             SUM(i.quantity) AS ng_qty
           FROM Inventory i
           LEFT JOIN Products p
             ON (CAST(p.id AS TEXT) = CAST(i.product_id AS TEXT) OR UPPER(p.product_code) = UPPER(i.product_id))
-          WHERE UPPER(i.stage_id) LIKE '%_NG'
+          WHERE (substr(UPPER(i.stage_id), -3) = '_NG' OR substr(UPPER(i.stage_id), -4) = '_NGK')
             AND UPPER(i.stage_id) != 'SCRAP_NG'
             AND i.quantity > 0
           GROUP BY i.lot_number, p.product_code, i.stage_id
-          ORDER BY i.lot_number DESC
+          ORDER BY i.lot_number ASC
         `).all();
 
-        return jsonResponse({ data: results || [] });
+        const stageLine = {};
+        (await getOrInitStages(env)).forEach((st) => {
+          stageLine[String(st.id).toUpperCase()] = String(st.line_id || "").toUpperCase();
+        });
+        let list = (results || []).map((r) => {
+          const inKho = r.raw_stage.endsWith("_NGK");
+          const base = r.raw_stage.replace(/_NGK?$/, "");
+          return {
+            lot_number: r.lot_number,
+            product_code: r.product_code,
+            stage_id: base,
+            line_id: stageLine[base] || "",
+            location: inKho ? "KHO" : "LINE",
+            ng_qty: Number(r.ng_qty) || 0,
+          };
+        });
+        // Leader Kiểm tra: thấy toàn bộ (kho NG chung). Leader khác: chỉ NG đang giữ tại line mình.
+        if (auth.role === "LEADER" && auth.line !== (await getKensaLine(env))) {
+          list = list.filter((x) => x.location === "LINE" && x.line_id === auth.line);
+        }
+        return jsonResponse({ data: list, kensa_line: await getKensaLine(env) });
+      }
+
+      // Chuyển NG đang giữ tại line (<STAGE>_NG) sang Kho NG Kensa (<STAGE>_NGK), giữ công đoạn gốc
+      if (path === "/api/ng/transfer" && method === "POST") {
+        const body = await request.json();
+        const lot_num = String(body.lot_number || "").trim();
+        const stage = String(body.stage || "").trim().toUpperCase().replace(/_NGK?$/, "");
+        const qty = Math.max(0, parseInt(body.qty) || 0);
+        if (!lot_num || !stage || qty <= 0) {
+          return jsonResponse({ error: "Thiếu LOT, công đoạn hoặc số lượng NG!" }, 400);
+        }
+        if (auth.role === "LEADER") {
+          const st = (await getOrInitStages(env)).find((x) => String(x.id).toUpperCase() === stage);
+          if (!st || String(st.line_id).toUpperCase() !== auth.line) {
+            return jsonResponse({ error: "Công đoạn này không thuộc line của bạn!" }, 403);
+          }
+        }
+        const fromId = `${stage}_NG`;
+        const toId = `${stage}_NGK`;
+        const src = await env.DB.prepare(
+          `SELECT product_id, quantity FROM Inventory WHERE lot_number = ? AND UPPER(stage_id) = ? LIMIT 1`,
+        )
+          .bind(lot_num, fromId)
+          .first();
+        if (!src || Number(src.quantity) < qty) {
+          return jsonResponse(
+            { error: `Số NG chuyển (${qty}) vượt quá NG đang giữ tại line (${src ? src.quantity : 0})!` },
+            400,
+          );
+        }
+        const OK_SQL = `(SELECT COALESCE(SUM(quantity), 0) FROM Inventory
+          WHERE lot_number = ? AND UPPER(stage_id) = ?) >= ?`;
+        const okBinds = [lot_num, fromId, qty];
+        const batchRes = await env.DB.batch([
+          env.DB.prepare(
+            `INSERT INTO Inventory (product_id, lot_number, stage_id, quantity, updated_at)
+             SELECT ?, ?, ?, ?, CURRENT_TIMESTAMP WHERE ${OK_SQL}
+             ON CONFLICT(product_id, lot_number, stage_id)
+             DO UPDATE SET quantity = quantity + excluded.quantity, updated_at = CURRENT_TIMESTAMP`,
+          ).bind(src.product_id, lot_num, toId, qty, ...okBinds),
+          env.DB.prepare(
+            `INSERT INTO Transactions_Log (user_id, po_id, from_stage, to_stage, qty, type)
+             SELECT ?, ?, ?, ?, ?, 'NG_TRANSFER' WHERE ${OK_SQL}`,
+          ).bind(auth.uid, lot_num, fromId, toId, qty, ...okBinds),
+          env.DB.prepare(
+            `UPDATE Inventory SET quantity = quantity - ?, updated_at = CURRENT_TIMESTAMP
+             WHERE lot_number = ? AND UPPER(stage_id) = ? AND quantity >= ?`,
+          ).bind(qty, lot_num, fromId, qty),
+        ]);
+        const last = batchRes[batchRes.length - 1];
+        if (!last || !last.meta || Number(last.meta.changes) < 1) {
+          return jsonResponse(
+            { error: "Tồn NG vừa thay đổi (có người khác đang thao tác). Vui lòng tải lại!" },
+            409,
+          );
+        }
+        return jsonResponse({ success: true });
       }
 
       if (path === "/api/ng/resolve" && method === "POST") {
@@ -1266,8 +1474,9 @@ export default {
         )
           .trim()
           .toUpperCase()
-          .replace(/_NG$/, "");
+          .replace(/_NGK?$/, "");
         const ngStageId = `${rawStage}_NG`;
+        const ngkStageId = `${rawStage}_NGK`;
         const resolveQty = Math.max(
           0,
           parseInt(body.qty || body.ng_qty) || 0,
@@ -1297,11 +1506,11 @@ export default {
         const ngInv = await env.DB.prepare(
           `SELECT product_id, quantity, stage_id
            FROM Inventory
-           WHERE lot_number = ? AND UPPER(stage_id) IN (?, 'NG') AND quantity > 0
-           ORDER BY CASE WHEN UPPER(stage_id) = ? THEN 0 ELSE 1 END
+           WHERE lot_number = ? AND UPPER(stage_id) IN (?, ?, 'NG') AND quantity > 0
+           ORDER BY CASE UPPER(stage_id) WHEN ? THEN 0 WHEN ? THEN 1 ELSE 2 END
            LIMIT 1`,
         )
-          .bind(lot_num, ngStageId, ngStageId)
+          .bind(lot_num, ngkStageId, ngStageId, ngkStageId, ngStageId)
           .first();
 
         if (!ngInv || Number(ngInv.quantity) < resolveQty) {
@@ -1387,6 +1596,129 @@ export default {
       }
 
       // ====================================================
+      // 8b. GIAO HÀNG CHO KHÁCH (Leader ASSY): THANH_PHAM -> DA_GIAO, vẫn theo LOT ban đầu
+      // ====================================================
+      if (path === "/api/customers" && method === "GET") {
+        const { results } = await env.DB.prepare(
+          `SELECT id, customer_name FROM Customers ORDER BY customer_name COLLATE NOCASE ASC`,
+        ).all();
+        return jsonResponse({ data: results || [] });
+      }
+
+      if (path === "/api/finished" && method === "GET") {
+        const { results } = await env.DB.prepare(`
+          SELECT i.lot_number, COALESCE(p.product_code, i.product_id) AS product_code,
+                 SUM(i.quantity) AS qty, po.month AS production_date
+          FROM Inventory i
+          LEFT JOIN Products p
+            ON (CAST(p.id AS TEXT) = CAST(i.product_id AS TEXT) OR UPPER(p.product_code) = UPPER(i.product_id))
+          LEFT JOIN Production_Orders po ON po.po_number = i.lot_number
+          WHERE UPPER(i.stage_id) IN ('THANH_PHAM', 'THÀNH_PHẨM') AND i.quantity > 0
+          GROUP BY i.lot_number, p.product_code, po.month
+          ORDER BY i.lot_number ASC
+        `).all();
+        return jsonResponse({ data: results || [] });
+      }
+
+      if (path === "/api/shipments" && method === "GET") {
+        const limit = Math.min(500, Math.max(1, parseInt(url.searchParams.get("limit")) || 100));
+        const { results } = await env.DB.prepare(`
+          SELECT s.id, s.lot_number, s.qty, s.ship_date, s.note, s.created_at,
+                 c.customer_name,
+                 (SELECT COALESCE(p.product_code, i.product_id) FROM Inventory i
+                  LEFT JOIN Products p
+                    ON (CAST(p.id AS TEXT) = CAST(i.product_id AS TEXT) OR UPPER(p.product_code) = UPPER(i.product_id))
+                  WHERE i.lot_number = s.lot_number LIMIT 1) AS product_code,
+                 COALESCE(u.full_name, u.username) AS by_name
+          FROM Shipments s
+          LEFT JOIN Customers c ON c.id = s.customer_id
+          LEFT JOIN Users u ON u.id = s.user_id
+          ORDER BY s.created_at DESC, s.id DESC
+          LIMIT ?
+        `)
+          .bind(limit)
+          .all();
+        return jsonResponse({ data: results || [] });
+      }
+
+      if (path === "/api/ship" && method === "POST") {
+        if (auth.role === "LEADER" && auth.line !== SHIP_LINE) {
+          return jsonResponse({ error: "Chỉ Leader line ASSY được giao hàng cho khách!" }, 403);
+        }
+        const body = await request.json();
+        const lot_num = String(body.lot_number || "").trim();
+        const customer = String(body.customer_name || "").trim().replace(/\s+/g, " ");
+        const qty = Math.max(0, parseInt(body.qty) || 0);
+        const shipDate = String(body.ship_date || "").trim();
+        const note = String(body.note || "").trim().slice(0, 300);
+        if (!lot_num || !customer || qty <= 0) {
+          return jsonResponse({ error: "Thiếu LOT, tên khách hàng hoặc số lượng giao!" }, 400);
+        }
+        if (customer.length > 120) {
+          return jsonResponse({ error: "Tên khách hàng quá dài!" }, 400);
+        }
+        const src = await env.DB.prepare(
+          `SELECT product_id, stage_id, quantity FROM Inventory
+           WHERE lot_number = ? AND UPPER(stage_id) IN ('THANH_PHAM', 'THÀNH_PHẨM') AND quantity > 0
+           ORDER BY quantity DESC LIMIT 1`,
+        )
+          .bind(lot_num)
+          .first();
+        if (!src || Number(src.quantity) < qty) {
+          return jsonResponse(
+            { error: `Số lượng giao (${qty}) vượt quá hàng OK trong kho của LOT (${src ? src.quantity : 0})!` },
+            400,
+          );
+        }
+        // Khách hàng: tìm theo tên (không phân biệt hoa/thường), chưa có thì lưu mới
+        const findCust = () =>
+          env.DB.prepare(
+            `SELECT id, customer_name FROM Customers WHERE customer_name = ? COLLATE NOCASE LIMIT 1`,
+          )
+            .bind(customer)
+            .first();
+        let cust = await findCust();
+        if (!cust) {
+          await env.DB.prepare(`INSERT OR IGNORE INTO Customers (customer_name) VALUES (?)`)
+            .bind(customer)
+            .run();
+          cust = await findCust();
+        }
+
+        const OK_SQL = `(SELECT COALESCE(SUM(quantity), 0) FROM Inventory
+          WHERE lot_number = ? AND stage_id = ?) >= ?`;
+        const okBinds = [lot_num, src.stage_id, qty];
+        const batchRes = await env.DB.batch([
+          env.DB.prepare(
+            `INSERT INTO Inventory (product_id, lot_number, stage_id, quantity, updated_at)
+             SELECT ?, ?, 'DA_GIAO', ?, CURRENT_TIMESTAMP WHERE ${OK_SQL}
+             ON CONFLICT(product_id, lot_number, stage_id)
+             DO UPDATE SET quantity = quantity + excluded.quantity, updated_at = CURRENT_TIMESTAMP`,
+          ).bind(src.product_id, lot_num, qty, ...okBinds),
+          env.DB.prepare(
+            `INSERT INTO Shipments (lot_number, customer_id, qty, ship_date, note, user_id)
+             SELECT ?, ?, ?, ?, ?, ? WHERE ${OK_SQL}`,
+          ).bind(lot_num, cust.id, qty, shipDate || null, note || null, auth.uid, ...okBinds),
+          env.DB.prepare(
+            `INSERT INTO Transactions_Log (user_id, po_id, from_stage, to_stage, qty, type, note)
+             SELECT ?, ?, ?, 'DA_GIAO', ?, 'SHIP', ? WHERE ${OK_SQL}`,
+          ).bind(auth.uid, lot_num, src.stage_id, qty, `Giao khách: ${cust.customer_name}`, ...okBinds),
+          env.DB.prepare(
+            `UPDATE Inventory SET quantity = quantity - ?, updated_at = CURRENT_TIMESTAMP
+             WHERE lot_number = ? AND stage_id = ? AND quantity >= ?`,
+          ).bind(qty, lot_num, src.stage_id, qty),
+        ]);
+        const last = batchRes[batchRes.length - 1];
+        if (!last || !last.meta || Number(last.meta.changes) < 1) {
+          return jsonResponse(
+            { error: "Tồn kho OK vừa thay đổi (có người khác đang giao). Vui lòng tải lại!" },
+            409,
+          );
+        }
+        return jsonResponse({ success: true, customer: cust.customer_name });
+      }
+
+      // ====================================================
       // 9. API LỊCH SỬ GIAO DỊCH (/api/history)
       // ====================================================
       if (path === "/api/history" && method === "GET") {
@@ -1398,11 +1730,14 @@ export default {
             .filter((s) => String(s.line_id).toUpperCase() === auth.line)
             .map((s) => String(s.id).toUpperCase());
           if (lineStages.length === 0) lineStages.push(auth.line);
-          lineFilter = `WHERE REPLACE(UPPER(t.from_stage), '_NG', '') IN (${lineStages.map(() => "?").join(",")})`;
+          lineFilter = `WHERE REPLACE(REPLACE(UPPER(t.from_stage), '_NGK', ''), '_NG', '') IN (${lineStages.map(() => "?").join(",")})`;
           lineBinds = lineStages;
           // Line Kensa giữ kho NG chung: thấy cả NG đổ về và các lần xử lý (trả về / hủy)
+          if (auth.line === SHIP_LINE) {
+            lineFilter += ` OR t.type = 'SHIP'`;
+          }
           if (auth.line === (await getKensaLine(env))) {
-            lineFilter += ` OR t.type IN ('NG', 'REWORK', 'SCRAP')`;
+            lineFilter += ` OR t.type IN ('NG', 'NG_TRANSFER', 'REWORK', 'SCRAP')`;
           }
         }
         const { results } = await env.DB.prepare(`
@@ -1415,6 +1750,7 @@ export default {
             t.qty,
             t.from_stage,
             t.to_stage,
+            t.note,
             COALESCE(
               (SELECT p.product_code
                FROM Inventory i

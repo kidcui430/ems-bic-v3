@@ -7,6 +7,7 @@ Cập nhật: 21-11-2026. File này tổng hợp lại toàn bộ những gì đ
 ## 1. Hiện trạng: điều quan trọng nhất cần biết trước
 
 ### 1.1 Mốc an toàn đã commit
+- Tag git **`moc-truoc-v4`** (30/11): bản chuẩn trước đợt v4 (worker = bản đang chạy trên Cloudflare lúc đó). Quay lại: `git checkout moc-truoc-v4`.
 Toàn bộ thay đổi từ 19-11 tới nay đã được commit (21-11-2026, commit `af8d373` "Mốc an toàn…") và đẩy lên GitHub. Nếu sau này sửa hỏng, có thể quay về mốc này.
 
 **Từ đây:** mỗi lần sửa chỉ làm 1 việc, thử xong rồi commit. Trong VS Code nhớ bấm **+** cạnh "Changes" để stage hết trước khi Commit.
@@ -102,15 +103,15 @@ Trên điện thoại: menu tab nằm ở thanh bên **ẩn**, bấm nút ☰ ho
   - **Xóa:** chỉ khi LOT chưa sản xuất. Đã chuyển công đoạn thì nút Xóa bị mờ.
   - Mọi lần sửa/xóa đều ghi vào lịch sử (`ADJUST`, `DELETE_LOT`).
 
-### 4.4 Xử Lý Hàng NG
-Hàng NG nằm ở "kho NG" của từng công đoạn. Chọn LOT, công đoạn, số lượng, rồi chọn phương án:
-- **SCRAP (Báo hủy):** trừ hẳn khỏi LOT.
-- **REWORK (Làm lại):** trả hàng về một công đoạn để làm lại. App tự gợi ý công đoạn liền trước trong lộ trình.
+### 4.4 Hàng NG (Admin chỉ xem)
+Từ bản v4, **Leader line Kiểm tra** xử lý NG, Admin chỉ xem. Luồng NG:
+1. Leader line nào phát hiện lỗi thì vào **Bảng Giao → ⚠ Ghi nhận NG**. NG nằm **đỏ** tại cột công đoạn đó (vẫn giữ ở line).
+2. Khi đem hàng lỗi đi, leader bấm **"➔ Kho NG Kensa"**. NG chuyển sang màu **tím** (đã về Kho NG Kensa), vẫn biết phát sinh ở công đoạn nào.
+3. Leader line Kiểm tra mở tab **Kho NG**:
+   - **Hủy (SCRAP):** trừ hẳn khỏi LOT.
+   - **Làm lại (REWORK):** trả về công đoạn để làm lại. App gợi ý sẵn công đoạn đứng trước trong lộ trình.
 
-**Trường hợp hay gặp:** công đoạn trước giao 300 cái, công đoạn sau phát hiện lỗi cần trả về:
-1. Leader công đoạn sau bấm giao với số lượng đó là **NG** (không phải PASS).
-2. Admin vào tab này → chọn LOT → công đoạn sau → **REWORK** → chọn công đoạn trước.
-3. Hàng quay về tồn của công đoạn trước, lịch sử ghi lại đầy đủ.
+Tab Xử Lý NG của Admin chỉ còn danh sách: cột **Giữ tại line** (đỏ) và **Kho NG Kensa** (tím).
 
 ### 4.5 Báo Cáo & Tiến Độ (ma trận)
 - Mỗi dòng là 1 LOT, mỗi cột là 1 công đoạn (OK / NG). **Chỉ hiện cột có dữ liệu.**
@@ -122,7 +123,14 @@ Hàng NG nằm ở "kho NG" của từng công đoạn. Chọn LOT, công đoạ
 - Trên điện thoại: phần lọc và khung KPI tổng được ẩn, bấm nút để mở ra; tiêu đề và cột LOT dính khi cuộn.
 
 ### 4.6 Lịch Sử Luân Chuyển
-Toàn bộ giao dịch: giao PASS/NG, SCRAP, REWORK, sửa/xóa LOT. Lọc theo ngày, loại; xuất Excel.
+Toàn bộ giao dịch: giao PASS/NG, Chuyển Kho NG, SCRAP, REWORK, Giao khách, sửa/xóa LOT. Lọc theo ngày, loại; xuất Excel.
+- Tiêu đề bảng **neo lại** khi cuộn xuống (cả bảng tiến độ).
+- **Tổng NG** chỉ cộng lúc NG phát sinh, không cộng trùng các bước chuyển kho / rework / scrap.
+- Rê chuột vào loại có dấu ⓘ để xem ghi chú (VD: tên khách hàng).
+
+### 4.8 Bảng tiến độ: cột Đã giao
+- **KHO (OK)** = hàng OK còn trong kho thành phẩm. **ĐÃ GIAO** = đã giao cho khách (vẫn theo số LOT ban đầu).
+- Bộ lọc trạng thái có thêm **"Đã giao khách hàng"**.
 
 ### 4.7 Xem màn hình Line (chỉ xem)
 Trên dashboard admin có ô **"Xem màn hình Line"** → chọn line → thấy đúng màn hình leader của line đó, có dải vàng báo đang xem. Không giao hàng được trong chế độ này. Bấm thoát để quay lại.
@@ -131,22 +139,52 @@ Trên dashboard admin có ô **"Xem màn hình Line"** → chọn line → thấ
 
 ## 5. Hướng dẫn LEADER
 
-### 5.1 Số lượng tồn
-Danh sách LOT đang nằm ở công đoạn của mình, sắp theo LOT tăng dần. Bấm vào 1 LOT để chuyển sang tab giao.
+**Đăng nhập:** app nhớ mã NV lần trước. Tích **"Ghi nhớ đăng nhập (30 ngày)"** để lần sau mở app vào thẳng, không cần gõ lại mật khẩu. App không lưu mật khẩu, trình duyệt có thể tự đề nghị lưu.
 
-### 5.2 Thao Tác Giao
-1. Chọn LOT (hoặc bấm từ tab tồn).
-2. Nhập số **PASS** và số **NG**. Nút "tối đa" điền nhanh toàn bộ số đang có.
-3. Bấm giao → màn hình **xác nhận** hiện tóm tắt → đồng ý.
-4. PASS chuyển sang công đoạn kế tiếp theo lộ trình; công đoạn cuối chuyển vào **Thành phẩm**. NG chuyển vào kho NG của công đoạn mình.
+Thanh tab leader:
+
+| Tab | Ai thấy | Dùng để |
+|---|---|---|
+| LOT tồn | mọi leader | LOT đang nằm ở công đoạn của line, sắp LOT tăng dần |
+| Bảng Giao | mọi leader | Giao PASS / Ghi nhận NG |
+| Lịch Sử | mọi leader | Giao dịch của line mình |
+| Báo Cáo | mọi leader | Bảng tiến độ (OK/NG, Tổng giờ) chỉ các công đoạn của line, chỉ xem |
+| Kho NG | Leader line Kiểm tra | Xử lý NG đã về kho: Hủy / Làm lại |
+| Giao Khách | Leader ASSY | Giao hàng OK trong kho cho khách |
+
+### 5.1 LOT tồn
+Bấm vào 1 LOT để chuyển sang Bảng Giao. Mã hàng hiện chữ xanh đậm cạnh số LOT.
+
+### 5.2 Bảng Giao: 2 chế độ
+- **✅ Giao PASS:** chọn LOT, nhập số PASS (nút "Điền tối đa tồn"), xác nhận. Hàng sang công đoạn kế tiếp theo lộ trình; công đoạn cuối vào **Thành phẩm**.
+- **⚠ Ghi nhận NG:** chọn LOT, nhập số NG, xác nhận. NG **giữ tại line** (đỏ). Bên dưới có danh sách **"NG đang giữ tại line"**, mỗi dòng có nút **"➔ Kho NG Kensa"** để chuyển khi đem hàng đi.
 
 App kiểm tra tồn ở server: hai người bấm cùng lúc cũng không làm tồn bị âm.
-Danh sách tự làm mới mỗi 5 giây, LOT đang chọn được giữ nguyên.
 
-### 5.3 Lịch Sử Giao
-Các lần giao của line mình.
+### 5.3 Gia công ngoài (Leader ASSY)
+Mã hàng phải có công đoạn **"Đi GCN"** trong lộ trình thì mới gia công ngoài được (mã không có GCN thì không đẩy vào GCN được). Mỗi mã hàng chọn 1 trong 2 kiểu:
 
----
+**Kiểu 1 bước (khuyên dùng)**: lộ trình `… → Bari → Đi GCN → Kiểm tra …`
+1. Công đoạn trước giao PASS như thường → hàng vào **Đi GCN**, coi như **đã đi gia công** (nhãn tím "Đang gia công ngoài"). Số tồn ở Đi GCN = số đang nằm bên nhà gia công.
+2. Hàng về: Leader ASSY đếm thực tế, bấm **"📥 Xác nhận NHẬN hàng gia công về"** → PASS sang công đoạn kế, NG ghi nhận như bình thường.
+
+**Kiểu 2 bước**: lộ trình `… → Đi GCN → Nhận GCN → …` ("Nhận GCN" phải đứng ngay sau "Đi GCN")
+1. Công đoạn trước giao PASS → hàng vào **Đi GCN** (nhãn cam "Chờ đi GCN").
+2. Leader ASSY bấm **"🚚 Xác nhận ĐI gia công ngoài"** → hàng sang **Nhận GCN** (nhãn tím "Đang gia công ngoài").
+3. Hàng về: bấm **"📥 Xác nhận NHẬN hàng gia công về"** → PASS đi tiếp theo lộ trình.
+
+Muốn đổi kiểu thì chỉ cần **Sửa mã hàng**, thêm hoặc bỏ "Nhận GCN" trong lộ trình. Không cần sửa app.
+
+LOT cũ đã lỡ bị đẩy vào GCN dù lộ trình không có GCN: khi bấm chuyển, hàng **quay về đúng luồng** (công đoạn kế sau công đoạn đã gửi đi), không nhảy thẳng vào kho.
+
+### 5.4 Giao khách (Leader ASSY)
+1. Chọn **LOT trong Kho OK** (số lượng tự điền bằng toàn bộ tồn).
+2. **Khách hàng:** bấm ▾ để xổ danh sách khách đã lưu, hoặc gõ tên mới (tự lưu khi giao; không phân biệt hoa/thường).
+3. Ngày giao, ghi chú (số phiếu, PO khách) → **Xác Nhận Giao Khách**.
+4. Hàng chuyển từ Thành phẩm sang **Đã giao**, vẫn theo số LOT ban đầu. Danh sách "Lịch sử giao gần đây" ở dưới.
+
+### 5.5 Báo cáo / Lịch sử
+Tiêu đề bảng neo lại khi cuộn. Tab Báo Cáo tự làm mới mỗi 5 giây khi đang mở.
 
 ## 6. Những gì đã làm (tóm tắt theo nhóm)
 

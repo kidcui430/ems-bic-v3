@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>TD-SX-BICJP</title>
     <link rel="stylesheet" href="style.css" />
-    <link rel="manifest" href="manifest.json?v=3" />
+    <link rel="manifest" href="manifest.json?v=4" />
     <meta name="theme-color" content="#193958" />
     <link rel="apple-touch-icon" href="logo192.png" />
   </head>
@@ -42,6 +42,10 @@
               autocomplete="current-password"
             />
           </div>
+          <label class="remember-row">
+            <input type="checkbox" id="remember-login" checked />
+            Ghi nhớ đăng nhập (30 ngày)
+          </label>
           <button type="submit" class="btn btn-primary w-100">Đăng Nhập</button>
           <p id="login-error" class="text-error hidden">
             Sai tài khoản hoặc mật khẩu!
@@ -103,7 +107,14 @@
         >
           ☰
         </button>
-        <div class="nav-brand">CÔNG TY TNHH BIC-JAPAN</div>
+        <div class="nav-brand">
+          <img
+            src="logo-nav.png"
+            class="nav-logo"
+            alt="BIC"
+            onerror="this.remove()"
+          />CÔNG TY TNHH BIC-JAPAN
+        </div>
         <div class="nav-user">
           Xin chào, <strong id="admin-name">Admin</strong> |
           <a
@@ -517,8 +528,15 @@
 
           <!-- TAB 4: XỬ LÝ HÀNG LỖI (NG) -->
           <div id="tab-ng" class="tab-content hidden">
+            <div class="card ng-readonly-note">
+              <strong>Hàng NG do Leader line Kiểm tra xử lý.</strong>
+              Leader các line ghi nhận NG (số đỏ, giữ tại line) rồi chuyển sang
+              Kho NG Kensa (số tím). Leader Kiểm tra hủy (SCRAP) hoặc trả về làm
+              lại (REWORK) trong tab "Kho NG" trên màn Leader. Admin xem được
+              qua 👁 Xem màn hình Line.
+            </div>
             <div class="master-grid">
-              <div class="card form-card" style="flex: 1; min-width: 340px">
+              <div class="card form-card hidden" id="ng-form-card" style="flex: 1; min-width: 340px">
                 <h2 style="margin-bottom: 10px; color: var(--maroon)">
                   Xử Lý Hàng Lỗi (NG)
                 </h2>
@@ -623,8 +641,7 @@
                     margin-bottom: 10px;
                   "
                 >
-                  Bấm vào dòng bất kỳ để điền nhanh thông tin sang biểu mẫu xử
-                  lý bên trái.
+                  Đỏ = đang giữ tại line · Tím = đã về Kho NG Kensa.
                 </p>
                 <div
                   id="ng-summary-list-container"
@@ -794,6 +811,7 @@
                       Có phát sinh hàng NG (&gt; 0)
                     </option>
                     <option value="DONE">Đã hoàn thành vào KHO</option>
+                    <option value="SHIPPED">Đã giao khách hàng</option>
                   </select>
                 </div>
               </div>
@@ -851,7 +869,7 @@
             ></div>
 
             <!-- CONTAINER CHỨA BẢNG DATA -->
-            <div id="matrix-table-container" style="overflow-x: auto">
+            <div id="matrix-table-container" class="sticky-wrap">
               <p style="padding: 16px">Đang tải dữ liệu...</p>
             </div>
           </div>
@@ -954,8 +972,8 @@
             ></div>
 
             <div
-              class="card"
-              style="overflow-x: auto; max-height: 520px; padding: 0"
+              class="card sticky-wrap"
+              style="padding: 0"
             >
               <table class="matrix-table" id="history-export-table">
                 <thead>
@@ -1000,7 +1018,13 @@
         </button>
       </div>
       <header class="navbar mobile-nav">
-        <div class="nav-brand">
+        <img
+          src="logo-nav.png"
+          class="nav-logo"
+          alt="BIC"
+          onerror="this.remove()"
+        />
+        <div class="nav-brand" style="flex: 1">
           Xin chào,
           <span id="leader-name" style="color: var(--lime); font-weight: bold"
             >Leader</span
@@ -1040,11 +1064,37 @@
         </button>
         <button
           type="button"
+          id="tab-btn-kho-ng"
+          class="tab-btn-mobile hidden"
+          data-tab="tab-kho-ng"
+          onclick="switchTab('leader', 'tab-kho-ng', this)"
+        >
+          Kho NG (<span id="kho-ng-count">0</span>)
+        </button>
+        <button
+          type="button"
+          id="tab-btn-ship"
+          class="tab-btn-mobile hidden"
+          data-tab="tab-ship"
+          onclick="switchTab('leader', 'tab-ship', this)"
+        >
+          Giao Khách
+        </button>
+        <button
+          type="button"
           class="tab-btn-mobile"
           data-tab="tab-history-leader"
           onclick="switchTab('leader', 'tab-history-leader', this)"
         >
           Lịch Sử
+        </button>
+        <button
+          type="button"
+          class="tab-btn-mobile"
+          data-tab="tab-report-leader"
+          onclick="switchTab('leader', 'tab-report-leader', this)"
+        >
+          Báo Cáo
         </button>
       </div>
 
@@ -1117,6 +1167,14 @@
             <p class="admin-view-note">
               Admin đang ở chế độ chỉ xem, không thao tác được.
             </p>
+            <div class="move-mode-toggle" role="group" aria-label="Chế độ thao tác">
+              <button type="button" id="mode-pass" class="mode-btn active" onclick="setMoveMode('PASS')">
+                ✅ Giao PASS
+              </button>
+              <button type="button" id="mode-ng" class="mode-btn mode-btn-ng" onclick="setMoveMode('NG')">
+                ⚠ Ghi nhận NG
+              </button>
+            </div>
             <div class="input-group">
               <label for="action-date">Ngày thực hiện</label>
               <input type="date" id="action-date" required />
@@ -1132,7 +1190,7 @@
               class="preview-box hidden"
               style="margin-bottom: 14px"
             ></div>
-            <div class="input-group">
+            <div class="input-group" id="group-qty-pass">
               <div
                 style="
                   display: flex;
@@ -1161,7 +1219,7 @@
                 onfocus="this.select()"
               />
             </div>
-            <div class="input-group">
+            <div class="input-group hidden" id="group-qty-ng">
               <label for="qty-ng" class="text-error"
                 >Số lượng lỗi phát sinh (NG)</label
               >
@@ -1180,19 +1238,107 @@
             <button
               type="button"
               class="btn btn-primary w-100"
-              onclick="submitMove(false)"
+              id="btn-submit-move"
+              onclick="submitMove()"
             >
               Xác Nhận Chuyển Công Đoạn
             </button>
-            <button
-              type="button"
-              id="btn-outsource"
-              class="btn btn-secondary w-100 hidden"
-              style="margin-top: 10px"
-              onclick="submitMove(true)"
-            >
-              Xuất Gia Công Ngoài
+            <div id="leader-ng-line-box" class="hidden" style="margin-top: 16px">
+              <h4 class="ng-section-title">NG đang giữ tại line</h4>
+              <p class="muted-small" style="margin: 0 0 8px">
+                NG nằm đỏ tại line cho tới khi bấm chuyển sang Kho NG Kensa.
+              </p>
+              <div id="leader-ng-line-list">
+                <p class="muted-small" style="padding: 10px">Đang tải...</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 5. TAB BÁO CÁO LEADER (chỉ xem, công đoạn của line mình) -->
+        <div id="tab-report-leader" class="tab-content hidden" style="order: 5">
+          <div class="leader-report-head">
+            <h3 style="color: var(--navy); margin: 0">Báo Cáo Tiến Độ Line</h3>
+            <span id="leader-report-updated" class="muted-small"></span>
+          </div>
+          <input
+            type="text"
+            id="leader-report-search"
+            class="search-input"
+            placeholder="🔍 Tìm Số LOT / Mã hàng..."
+            oninput="renderLeaderReport()"
+            autocomplete="off"
+            style="text-transform: uppercase; margin-bottom: 10px"
+          />
+          <div id="leader-report-container" class="card sticky-wrap" style="padding: 0">
+            <p style="padding: 14px; text-align: center">Đang tải...</p>
+          </div>
+        </div>
+
+        <!-- 6. TAB KHO NG (chỉ Leader line Kiểm tra) -->
+        <div id="tab-kho-ng" class="tab-content hidden" style="order: 6">
+          <div class="leader-report-head">
+            <h3 style="color: var(--maroon); margin: 0">Kho NG Kensa</h3>
+            <span class="muted-small">Hủy (SCRAP) hoặc trả về làm lại (REWORK)</span>
+          </div>
+          <div id="kho-ng-list" class="card" style="padding: 10px">
+            <p class="muted-small" style="padding: 10px">Đang tải...</p>
+          </div>
+        </div>
+
+        <!-- 7. TAB GIAO KHÁCH (chỉ Leader ASSY): hàng OK trong kho -> khách hàng -->
+        <div id="tab-ship" class="tab-content hidden" style="order: 7">
+          <div class="card form-card">
+            <h3 style="color: var(--navy); margin-bottom: 12px">
+              Giao Hàng Cho Khách (Kho OK: <span id="ship-count">0</span> LOT)
+            </h3>
+            <p class="admin-view-note">
+              Admin đang ở chế độ chỉ xem, không thao tác được.
+            </p>
+            <div class="input-group">
+              <label for="ship-lot">LOT trong Kho OK</label>
+              <select id="ship-lot" onchange="onSelectShipLot()">
+                <option value="">-- Đang tải --</option>
+              </select>
+            </div>
+            <div class="input-group">
+              <label for="ship-customer">Khách hàng</label>
+              <div class="combo">
+                <input
+                  type="text"
+                  id="ship-customer"
+                  class="search-input"
+                  placeholder="Chọn hoặc gõ tên khách mới..."
+                  autocomplete="off"
+                  role="combobox"
+                  aria-expanded="false"
+                  aria-controls="ship-customer-list"
+                />
+                <button type="button" class="combo-btn" id="ship-customer-btn" tabindex="-1" aria-label="Mở danh sách khách hàng">▾</button>
+                <ul id="ship-customer-list" class="combo-list hidden" role="listbox"></ul>
+              </div>
+            </div>
+            <div style="display: flex; gap: 10px; flex-wrap: wrap">
+              <div class="input-group" style="flex: 1 1 120px">
+                <label for="ship-qty">Số lượng giao</label>
+                <input type="number" id="ship-qty" class="qty-input" min="1" inputmode="numeric" onfocus="this.select()" />
+              </div>
+              <div class="input-group" style="flex: 1 1 150px">
+                <label for="ship-date">Ngày giao</label>
+                <input type="date" id="ship-date" />
+              </div>
+            </div>
+            <div class="input-group">
+              <label for="ship-note">Ghi chú (số phiếu, PO khách...)</label>
+              <input type="text" id="ship-note" maxlength="300" />
+            </div>
+            <button type="button" id="btn-ship" class="btn btn-primary w-100" onclick="submitShipment()">
+              🚚 Xác Nhận Giao Khách
             </button>
+          </div>
+          <h4 class="ng-section-title">Lịch sử giao gần đây</h4>
+          <div id="ship-history" class="card sticky-wrap" style="padding: 0">
+            <p class="muted-small" style="padding: 10px">Đang tải...</p>
           </div>
         </div>
 
@@ -1257,8 +1403,8 @@
           </div>
 
           <div
-            class="card"
-            style="overflow-x: auto; max-height: 480px; padding: 0"
+            class="card sticky-wrap"
+            style="padding: 0"
           >
             <table class="matrix-table" style="min-width: 580px">
               <thead>

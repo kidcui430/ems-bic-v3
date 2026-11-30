@@ -1379,3 +1379,259 @@ select:focus,
   font-size: 12.5px !important;
   white-space: nowrap;
 }
+
+/* ===== Ghi nhớ đăng nhập ===== */
+.remember-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0 14px;
+  font-size: 13px;
+  color: var(--gray-dark);
+  cursor: pointer;
+  user-select: none;
+}
+.remember-row input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--navy);
+}
+
+/* ===== Neo hàng tiêu đề bảng khi cuộn (Báo cáo tiến độ, Lịch sử) ===== */
+.sticky-wrap {
+  max-height: 70vh;
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.sticky-wrap thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  box-shadow: inset 0 -1px 0 var(--border);
+}
+/* Cột Số LOT dính bên trái */
+.sticky-wrap .col-lot {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: #ffffff;
+  box-shadow: 2px 0 0 rgba(0, 0, 0, 0.08);
+}
+.sticky-wrap thead th.col-lot {
+  z-index: 3;
+  background: #edf2f7;
+}
+
+/* ===== Tab Báo cáo của Leader ===== */
+.leader-report-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.muted-small {
+  font-size: 12px;
+  color: var(--gray-dark);
+}
+#leader-report-container .matrix-table th,
+#leader-report-container .matrix-table td {
+  padding: 6px 7px;
+}
+.wip-product-code-sm {
+  font-size: 13px !important;
+  padding: 1px 6px !important;
+}
+.tabs-mobile .tab-btn-mobile {
+  font-size: 12.5px;
+  padding-left: 2px;
+  padding-right: 2px;
+}
+
+/* ===== Màn Leader: mã hàng nổi bật, nhãn gia công ngoài ===== */
+.wip-product-code {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: #e0ecfa;
+  color: #0b3a75;
+  font-size: 18px;
+  font-weight: 700;
+  vertical-align: middle;
+}
+.gcn-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  vertical-align: middle;
+}
+.gcn-out {
+  background: #ffedd5;
+  color: #9a3412;
+}
+.gcn-in {
+  background: #ede9fe;
+  color: #5b21b6;
+}
+
+/* ===== NG: tại line (đỏ) / Kho NG Kensa (tím) ===== */
+.badge-ngk {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 4px;
+  color: #fff;
+  background: #7c3aed;
+  font-size: 11px;
+  font-weight: 650;
+}
+.move-mode-toggle {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+.mode-btn {
+  flex: 1;
+  min-height: 46px;
+  border: 2px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--gray-dark);
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.mode-btn.active {
+  border-color: var(--green);
+  background: #ecfdf5;
+  color: #166534;
+}
+.mode-btn-ng.active {
+  border-color: var(--maroon);
+  background: #fff1f2;
+  color: var(--maroon);
+}
+.ng-section-title {
+  margin: 10px 0 8px;
+  color: var(--navy);
+  font-size: 14px;
+}
+.ng-line-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 0;
+  border-bottom: 1px dashed var(--border);
+}
+.ng-line-row:last-child {
+  border-bottom: 0;
+}
+.ng-line-info {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+.ng-transfer-qty {
+  width: 76px;
+  min-height: 44px;
+  padding: 6px 8px;
+  border: 1px solid #ccd7e4;
+  border-radius: 7px;
+  font-size: 16px;
+  text-align: center;
+}
+.btn-ngk {
+  min-height: 44px;
+  background: #7c3aed;
+  border-color: #7c3aed;
+  color: #fff;
+  font-weight: 700;
+}
+.btn-sm-touch {
+  min-height: 44px;
+  padding: 6px 14px;
+}
+.ng-readonly-note {
+  margin-bottom: 12px;
+  padding: 12px 14px;
+  background: #f5f3ff;
+  border-color: #ddd6fe;
+  color: #4c1d95;
+  font-size: 13px;
+  line-height: 1.6;
+}
+#leader-screen.admin-view .ng-line-row button,
+#leader-screen.admin-view .ng-line-row input {
+  pointer-events: none;
+  opacity: 0.5;
+}
+
+/* ===== Tab Giao khách (Leader ASSY) ===== */
+#leader-screen.admin-view #tab-ship button,
+#leader-screen.admin-view #tab-ship input,
+#leader-screen.admin-view #tab-ship select {
+  pointer-events: none;
+  opacity: 0.5;
+}
+#ship-history .matrix-table td,
+#ship-history .matrix-table th {
+  padding: 6px 7px;
+}
+
+.load-error {
+  margin: 0;
+  padding: 14px;
+  color: var(--maroon);
+  font-weight: 600;
+  text-align: center;
+}
+
+/* ===== Logo BIC cạnh tên công ty (từ bản 5501) ===== */
+#admin-screen .nav-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.nav-logo {
+  height: 34px;
+  width: auto;
+  flex-shrink: 0;
+  background: #fff;
+  border-radius: 50%;
+  padding: 1px;
+}
+#leader-screen .mobile-nav .nav-logo {
+  margin-right: 10px;
+}
+
+/* ===== Tooltip nhiều dòng: lịch sử nhận / chuyển đi trong ô bảng ===== */
+.has-tooltip.tip-multi:hover::after {
+  white-space: pre-line;
+  text-align: left;
+  width: max-content;
+  max-width: 340px;
+  line-height: 1.45;
+}
+/* Vài dòng đầu bảng: hiện tooltip phía dưới để không bị khung bảng cắt mất */
+tbody tr:nth-child(-n + 3) .has-tooltip.tip-multi:hover::after {
+  bottom: auto;
+  top: calc(100% + 5px);
+}
+/* Ô "-" nhưng có lịch sử (đã chuyển hết): gợi ý rê chuột để xem */
+.cell-history {
+  color: #64748b;
+  border-bottom: 1px dotted #94a3b8;
+  cursor: help;
+}
+
+/* ===== Thanh tab Leader: nhiều tab thì cuộn ngang, không vỡ màn hình ===== */
+.tabs-mobile {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.tabs-mobile .tab-btn-mobile {
+  flex: 1 0 auto;
+  padding-left: 10px;
+  padding-right: 10px;
+}

@@ -248,8 +248,22 @@ const LINE_COLORS = {
 // ==========================================
 // 1. KHỞI TẠO, ĐĂNG NHẬP & ĐIỀU HƯỚNG
 // ==========================================
+// Ghi nhớ mã NV đăng nhập lần trước (không lưu mật khẩu)
+const LAST_USERNAME_KEY = "ems_last_username";
+function fillLastUsername() {
+  try {
+    const last = localStorage.getItem(LAST_USERNAME_KEY);
+    const input = document.getElementById("username");
+    if (last && input && !input.value) {
+      input.value = last;
+      document.getElementById("password")?.focus();
+    }
+  } catch (e) {}
+}
+
 window.addEventListener("DOMContentLoaded", () => {
   setDefaultDates();
+  fillLastUsername();
   const savedUser = localStorage.getItem("ems_user");
   if (savedUser) {
     try {
@@ -286,6 +300,7 @@ document
         body: JSON.stringify({
           username: usernameInput,
           password: passwordInput,
+          remember: !!document.getElementById("remember-login")?.checked,
         }),
       });
 
@@ -296,6 +311,10 @@ document
         errorMsg.classList.remove("hidden");
         return;
       }
+
+      try {
+        localStorage.setItem(LAST_USERNAME_KEY, usernameInput);
+      } catch (e) {}
 
       if (data.user.must_change_password) {
         tempUserForPassChange = data.user;
@@ -328,6 +347,7 @@ window.submitNewPassword = async function () {
       body: JSON.stringify({
         old_password: pendingOldPassword,
         new_password: newPass,
+        remember: !!document.getElementById("remember-login")?.checked,
       }),
     });
     const data = await res.json().catch(() => ({}));
@@ -366,6 +386,7 @@ window.logout = function () {
   });
   document.getElementById("login-screen").classList.remove("hidden");
   document.getElementById("login-screen").classList.add("active");
+  fillLastUsername();
 };
 
 function navigateToRoleScreen() {
@@ -404,15 +425,13 @@ function navigateToRoleScreen() {
 
     loadNGDropdownsThorough().then(() => {
       fillLeaderLineLabel(currentUser.line_id);
+      updateLeaderExtraTabs();
       switchTab("leader", "tab-wip");
       fetchPendingPOs();
+      fetchProductsList(); // cần cho Tổng giờ ở tab Báo cáo
     });
 
-    if (currentUser.line_id === "ASSY") {
-      document.getElementById("btn-outsource")?.classList.remove("hidden");
-    }
-
-    leaderPollingInterval = setInterval(fetchPendingPOs, 5000);
+    leaderPollingInterval = setInterval(leaderTick, 5000);
   }
 }
 
@@ -463,9 +482,8 @@ window.openLineView = function (lineId) {
   const bannerLine = document.getElementById("admin-view-line");
   if (bannerLine) bannerLine.textContent = lineLabel(lineId);
   fillLeaderLineLabel(lineId);
-  document
-    .getElementById("btn-outsource")
-    ?.classList.toggle("hidden", lineId !== "ASSY");
+  updateLeaderExtraTabs();
+  setMoveMode("PASS");
 
   leaderPOsCache = [];
   lastPendingDataString = "";
@@ -473,14 +491,13 @@ window.openLineView = function (lineId) {
   if (poSelect) poSelect.innerHTML = '<option value="">-- Đang tải dữ liệu --</option>';
   switchTab("leader", "tab-wip");
   fetchPendingPOs();
-  leaderPollingInterval = setInterval(fetchPendingPOs, 5000);
+  leaderPollingInterval = setInterval(leaderTick, 5000);
 };
 
 window.closeLineView = function () {
   adminViewLine = null;
   if (leaderPollingInterval) clearInterval(leaderPollingInterval);
   document.getElementById("leader-screen").classList.remove("admin-view");
-  document.getElementById("btn-outsource")?.classList.add("hidden");
   leaderPOsCache = [];
   lastPendingDataString = "";
   navigateToRoleScreen();
@@ -582,6 +599,10 @@ window.switchTab = function (role, tabId, btnElement) {
   }
   if (role === "admin" && tabId === "tab-history") fetchHistoryLog();
   if (role === "leader" && tabId === "tab-history-leader") fetchHistoryLog();
+  if (role === "leader" && tabId === "tab-report-leader") fetchLeaderReport();
+  if (role === "leader" && tabId === "tab-kho-ng") fetchKhoNg();
+  if (role === "leader" && tabId === "tab-ship") fetchShipData();
+  if (role === "leader" && tabId === "tab-action") fetchLeaderNgList();
 };
 
 // ==========================================
@@ -705,7 +726,7 @@ function renderStagesTable() {
     const bg = LINE_COLORS[stg.line_id] || "#f8fafc";
     html += `<tr>
       <td>${idx + 1}</td>
-      <td style="font-weight:bold; color:var(--navy);">${esc(stg.id)}</td>
+      <td style="font-weight:bold; color:var(--navy);">${esc(lineLabel(stg.id))}</td>
       <td style="text-align:left; font-weight:600;">${esc(stg.stage_name)}</td>
       <td><span style="background:${bg}; padding:3px 10px; border-radius:4px; border:1px solid #cbd5e0; font-weight:600;">Line: ${esc(lineLabel(stg.line_id) || "-")}</span></td>
       <td>
@@ -1080,6 +1101,13 @@ if (formCreateProduct) {
 
     if (badTime) {
       return notify("Thời gian công đoạn phải là số không âm (VD: 0.6 giờ, 45 giây)!");
+    }
+    // Gia công ngoài: "Đi GCN" đứng một mình được (= đang gia công ngoài).
+    // "Nhận GCN" là tùy chọn, nếu có thì phải đi liền ngay sau "Đi GCN".
+    const routeIds = routingMap.map((st) => String(st.stage_id).toUpperCase());
+    const gcnBad = routeIds.some((id, i) => id === "NHAN_GCN" && routeIds[i - 1] !== "XUAT_GCN");
+    if (gcnBad) {
+      return notify('Lộ trình sai: "Nhận GCN" phải đi liền ngay sau "Đi GCN"!');
     }
 
     if (routingMap.length === 0) {
@@ -1679,7 +1707,7 @@ window.renderPOManageTable = function () {
 
 // LOT chưa sản xuất: toàn bộ hàng còn nguyên ở 1 công đoạn, chưa NG, chưa vào kho
 function isLotUntouched(r) {
-  if (!r || r.total_ng > 0 || r.finished_qty > 0) return false;
+  if (!r || r.total_ng > 0 || r.finished_qty > 0 || r.shipped_qty > 0) return false;
   const active = Object.values(r.stages || {}).filter((st) => st.good > 0 || st.ng > 0);
   return active.length === 1 && active[0].ng === 0 && active[0].good === r.total_qty;
 }
@@ -1871,6 +1899,8 @@ function renderNGSummaryFromMatrix() {
           stage_id: col.id,
           stage_name: col.stage_name,
           ng_qty: stg.ng,
+          ng_line: stg.ngLine || 0,
+          ng_kho: stg.ngKho || 0,
         });
       }
     });
@@ -1887,21 +1917,21 @@ function renderNGSummaryFromMatrix() {
         <th>Ngày</th>
         <th>Số LOT</th>
         <th>Mã Hàng</th>
-        <th>Tại Công Đoạn</th>
-        <th>SL NG</th>
-        <th>Chọn</th>
+        <th>Công Đoạn Phát Sinh</th>
+        <th>Giữ Tại Line</th>
+        <th>Kho NG Kensa</th>
       </tr>
     </thead>
     <tbody>`;
 
   ngItems.forEach((item) => {
-    html += `<tr style="cursor:pointer;" data-po="${esc(item.po_number)}" data-stage="${esc(item.stage_id)}" data-qty="${esc(item.ng_qty)}" onclick="prefillNGForm(this.dataset.po, this.dataset.stage, Number(this.dataset.qty))">
+    html += `<tr>
       <td>${formatDateVN(item.production_date)}</td>
       <td style="font-weight:bold; color:var(--navy);">${esc(item.po_number)}</td>
       <td>${esc(item.product_code)}</td>
       <td style="font-weight:600;">${esc(item.stage_name)}</td>
-      <td><span class="badge-ng">${item.ng_qty}</span></td>
-      <td><button type="button" class="btn-icon btn-icon-edit">Xử lý</button></td>
+      <td>${item.ng_line > 0 ? `<span class="badge-ng">${item.ng_line}</span>` : `<span class="cell-empty">-</span>`}</td>
+      <td>${item.ng_kho > 0 ? `<span class="badge-ngk">${item.ng_kho}</span>` : `<span class="cell-empty">-</span>`}</td>
     </tr>`;
   });
 
@@ -2017,16 +2047,68 @@ function setLimitNote(container, noteId, shown, total) {
 
 async function fetchMatrixReport() {
   if (!currentUser || currentUser.role !== "ADMIN") return;
+  // Cần lộ trình mã hàng để xếp cột theo luồng công việc
+  if (productsCache.length === 0) await fetchProductsList();
   try {
     const response = await apiFetch(
       `${API_BASE_URL}/api/dashboard/matrix?t=${Date.now()}`,
       { cache: "no-store" },
     );
-    const data = await response.json();
-    if (!data.matrix) return;
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.matrix) {
+      showMatrixLoadError(data.error || `Máy chủ trả lỗi ${response.status}`);
+      return;
+    }
 
+    buildMovesIndex(data.moves);
     const columns = globalStages;
-    const rows = data.matrix.map((row) => {
+    const rows = buildMatrixRows(data, columns);
+    rows.sort(compareLotRows);
+    currentMatrixData = { columns, rows };
+    filterMatrix();
+    renderPOManageTable();
+    renderNGSummaryFromMatrix();
+  } catch (error) {
+    console.error("Lỗi tải bảng Matrix:", error);
+    showMatrixLoadError("Không kết nối được máy chủ API");
+  }
+}
+
+// Báo lỗi ngay trên bảng thay vì để "Đang tải..." mãi
+function showMatrixLoadError(msg) {
+  const html = `<p class="load-error">⚠ Không tải được dữ liệu bảng tiến độ: ${esc(msg)}. Bấm "Làm mới" để thử lại.</p>`;
+  ["matrix-table-container", "ng-summary-list-container", "po-manage-container", "leader-report-container"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el && !el.querySelector("table")) el.innerHTML = html;
+  });
+}
+
+// Dựng dữ liệu từng LOT từ kết quả /api/dashboard/matrix (dùng chung cho Admin và Leader)
+// NG theo vị trí: đỏ = đang giữ tại line, tím = đã chuyển về Kho NG Kensa
+function ngBadges(st) {
+  const line = Number(st?.ngLine) || 0;
+  const kho = Number(st?.ngKho) || 0;
+  if (!line && !kho) {
+    const n = Number(st?.ng) || 0;
+    return n > 0 ? `<span class="badge-ng">${n}</span>` : "";
+  }
+  return (
+    (line > 0 ? `<span class="badge-ng" title="Đang giữ tại line">${line}</span>` : "") +
+    (line > 0 && kho > 0 ? " " : "") +
+    (kho > 0 ? `<span class="badge-ngk" title="Đã chuyển Kho NG Kensa">${kho}</span>` : "")
+  );
+}
+function ngTooltip(st, stageName) {
+  const line = Number(st?.ngLine) || 0;
+  const kho = Number(st?.ngKho) || 0;
+  const parts = [];
+  if (line > 0) parts.push(`${line} đang giữ tại line`);
+  if (kho > 0) parts.push(`${kho} đã về Kho NG Kensa`);
+  return `NG tại ${stageName}: ${parts.join(", ") || (Number(st?.ng) || 0)}`;
+}
+
+function buildMatrixRows(data, columns) {
+  return (data.matrix || []).map((row) => {
       const stages = {};
       let totalNgAcrossStages = 0;
       let totalWipAcrossStages = 0;
@@ -2035,10 +2117,14 @@ async function fetchMatrixReport() {
       columns.forEach((c) => {
         const colLower = c.id.toLowerCase();
         const goodQty = Number(row[`qty_${colLower}`]) || 0;
-        const ngQty = Number(row[`ng_${colLower}`]) || 0;
+        const ngLine = Number(row[`ng_${colLower}`]) || 0; // NG đang giữ tại line
+        const ngKho = Number(row[`ngk_${colLower}`]) || 0; // NG đã chuyển về Kho NG Kensa
+        const ngQty = ngLine + ngKho;
         stages[c.id] = {
           good: goodQty,
           ng: ngQty,
+          ngLine,
+          ngKho,
           date: row[`date_${colLower}`],
         };
         totalWipAcrossStages += goodQty;
@@ -2061,21 +2147,13 @@ async function fetchMatrixReport() {
         product_code: row.product_code || "",
         total_qty: Number(row.total_qty) || 0,
         finished_qty: Number(row.qty_done) || 0,
+        shipped_qty: Number(row.qty_shipped) || 0,
         wip_qty: totalWipAcrossStages,
         total_ng: finalTotalNg,
         ng_breakdown: ngBreakdownList.join(", "),
         stages,
       };
     });
-
-    rows.sort(compareLotRows);
-    currentMatrixData = { columns, rows };
-    filterMatrix();
-    renderPOManageTable();
-    renderNGSummaryFromMatrix();
-  } catch (error) {
-    console.error("Lỗi tải bảng Matrix:", error);
-  }
 }
 
 window.setQuickDateFilter = function (mode) {
@@ -2171,6 +2249,8 @@ window.filterMatrix = function () {
       matchStatus = r.total_ng > 0;
     } else if (statusVal === "DONE") {
       matchStatus = r.finished_qty > 0 && r.wip_qty === 0;
+    } else if (statusVal === "SHIPPED") {
+      matchStatus = r.shipped_qty > 0;
     }
 
     return matchDate && matchLot && matchCode && matchStatus;
@@ -2267,14 +2347,220 @@ function renderMatrixKPIs(rows) {
 }
 
 // Chỉ giữ công đoạn có số liệu (OK hoặc NG) trong các dòng đang hiển thị.
+// ==========================================
+// LỊCH SỬ NHẬN / CHUYỂN ĐI THEO TỪNG Ô (LOT × công đoạn) — dữ liệu `moves` của /api/dashboard/matrix
+// ==========================================
+let movesFrom = {}; // "LOT|STAGE" -> các giao dịch đi ra từ STAGE (kể cả STAGE_NG, STAGE_NGK)
+let movesTo = {}; // "LOT|STAGE" -> các giao dịch đi vào STAGE
+
+function buildMovesIndex(moves) {
+  movesFrom = {};
+  movesTo = {};
+  (moves || []).forEach((m) => {
+    const from = String(m.from_stage || "").toUpperCase();
+    const to = String(m.to_stage || "").toUpperCase();
+    (movesFrom[`${m.po_id}|${from}`] = movesFrom[`${m.po_id}|${from}`] || []).push(m);
+    (movesTo[`${m.po_id}|${to}`] = movesTo[`${m.po_id}|${to}`] || []).push(m);
+  });
+}
+function lotMovesFrom(lot, stage, types) {
+  const list = movesFrom[`${lot}|${String(stage).toUpperCase()}`] || [];
+  return types ? list.filter((m) => types.includes(m.type)) : list;
+}
+function lotMovesTo(lot, stage, types) {
+  const list = movesTo[`${lot}|${String(stage).toUpperCase()}`] || [];
+  return types ? list.filter((m) => types.includes(m.type)) : list;
+}
+// LOT từng có giao dịch ở công đoạn này (đã nhận / đã chuyển / có NG)
+function lotHasStageHistory(lot, stage) {
+  const id = String(stage).toUpperCase();
+  return (
+    lotMovesFrom(lot, id).length > 0 ||
+    lotMovesTo(lot, id).length > 0 ||
+    lotMovesFrom(lot, `${id}_NG`).length > 0 ||
+    lotMovesFrom(lot, `${id}_NGK`).length > 0
+  );
+}
+
+// "2026-11-24 03:05:00" (giờ UTC trong D1) -> "24/11/2026 10:05" giờ VN
+function formatDateTimeVN(dbTime, short = false) {
+  if (!dbTime) return "";
+  try {
+    const parts = {};
+    new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Asia/Ho_Chi_Minh",
+      hour12: false,
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    })
+      .formatToParts(new Date(String(dbTime).replace(" ", "T") + "Z"))
+      .forEach((p) => (parts[p.type] = p.value));
+    const date = short ? `${parts.day}/${parts.month}` : `${parts.day}/${parts.month}/${parts.year}`;
+    return `${date} ${parts.hour}:${parts.minute}`;
+  } catch (e) {
+    return String(dbTime);
+  }
+}
+
+// Tên dễ đọc cho mọi loại "công đoạn" trong sổ cái
+function stageDisplayName(stageId) {
+  const id = String(stageId || "").toUpperCase();
+  if (!id) return "-";
+  if (id === "THANH_PHAM" || id === "THÀNH_PHẨM") return "Kho thành phẩm";
+  if (id === "DA_GIAO") return "Đã giao khách";
+  if (id === "SCRAP_NG") return "Tiêu hủy";
+  if (id === "KHO_NG") return "NG (giữ tại line)";
+  if (id === "DELETED") return "Đã xóa";
+  if (id.endsWith("_NGK")) return `Kho NG Kensa (NG ${getStageNameById(id.slice(0, -4))})`;
+  if (id.endsWith("_NG")) return `NG ${getStageNameById(id.slice(0, -3))}`;
+  return getStageNameById(id);
+}
+
+function moveLine(m, text) {
+  const who = m.by_name ? ` (${m.by_name})` : "";
+  return `• ${formatDateTimeVN(m.timestamp, true)} · ${text}${who}`;
+}
+
+// Tooltip ô OK: đang tồn + từng lần nhận vào + từng lần chuyển đi (mỗi lần 1 dòng)
+function okCellTooltip(row, col, goodVal, stg, stageHrs) {
+  const lines = [];
+  if (goodVal > 0) {
+    let now = `Đang tồn ${goodVal}` + (stg && stg.date ? ` · cập nhật ${formatDateTimeVN(stg.date)}` : "");
+    if (stageHrs > 0) now += ` · ${goodVal} pcs × ${formatHours(stageHrs)} = ${formatHours(goodVal * stageHrs)}`;
+    lines.push(now);
+  }
+  const received = lotMovesTo(row.po_number, col.id, ["PASS", "REWORK"]);
+  if (received.length) {
+    lines.push("Đã nhận:");
+    received.forEach((m) =>
+      lines.push(
+        moveLine(
+          m,
+          m.type === "REWORK"
+            ? `Nhận ${m.qty} làm lại từ ${stageDisplayName(m.from_stage)}`
+            : `Nhận ${m.qty} từ ${stageDisplayName(m.from_stage)}`,
+        ),
+      ),
+    );
+  }
+  const sent = lotMovesFrom(row.po_number, col.id, ["PASS"]);
+  if (sent.length) {
+    lines.push("Đã chuyển đi:");
+    sent.forEach((m) => lines.push(moveLine(m, `Chuyển ${m.qty} → ${stageDisplayName(m.to_stage)}`)));
+  }
+  return lines.length ? lines.join("\n") : "Chưa thao tác";
+}
+
+// Tooltip ô NG: tình trạng hiện tại + từng lần ghi nhận NG / chuyển kho / Kensa xử lý
+function ngCellTooltip(row, col, stg) {
+  const lines = [];
+  const ngNow = Number(stg?.ng) || 0;
+  if (ngNow > 0) lines.push(ngTooltip(stg, col.stage_name));
+  const id = String(col.id).toUpperCase();
+  const recorded = lotMovesFrom(row.po_number, id, ["NG"]);
+  if (recorded.length) {
+    lines.push("Đã ghi nhận NG:");
+    recorded.forEach((m) => lines.push(moveLine(m, `Ghi nhận ${m.qty} NG`)));
+  }
+  const transferred = lotMovesFrom(row.po_number, `${id}_NG`, ["NG_TRANSFER"]);
+  if (transferred.length) {
+    lines.push("Đã chuyển Kho NG Kensa:");
+    transferred.forEach((m) => lines.push(moveLine(m, `Chuyển ${m.qty} NG`)));
+  }
+  const resolved = [
+    ...lotMovesFrom(row.po_number, `${id}_NG`, ["REWORK", "SCRAP"]),
+    ...lotMovesFrom(row.po_number, `${id}_NGK`, ["REWORK", "SCRAP"]),
+  ].sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp)));
+  if (resolved.length) {
+    lines.push("Kensa xử lý:");
+    resolved.forEach((m) =>
+      lines.push(
+        moveLine(m, m.type === "SCRAP" ? `Hủy ${m.qty}` : `Trả ${m.qty} về ${stageDisplayName(m.to_stage)} làm lại`),
+      ),
+    );
+  }
+  return lines.join("\n");
+}
+
+// Ô "-" nhưng có lịch sử: vẫn rê chuột xem được
+function emptyCellHtml(tip) {
+  return tip && tip !== "Chưa thao tác"
+    ? `<span class="cell-history">-</span>`
+    : `<span class="cell-empty">-</span>`;
+}
+
 function getActiveColumns(rows) {
   if (!currentMatrixData) return [];
-  return currentMatrixData.columns.filter((c) =>
+  const active = currentMatrixData.columns.filter((c) =>
     rows.some((r) => {
       const st = r.stages[c.id];
-      return st && (st.good > 0 || st.ng > 0);
+      if (st && (st.good > 0 || st.ng > 0)) return true;
+      // Đã có hàng đi qua (đã chuyển hết) thì vẫn hiện cột để rà lịch sử
+      return lotHasStageHistory(r.po_number, c.id);
     }),
   );
+  return orderColumnsByRouting(active, rows);
+}
+
+// Xếp cột công đoạn theo LUỒNG CÔNG VIỆC (lộ trình) của các mã hàng đang hiện,
+// không theo thứ tự chung của tab Quản Lý Công Đoạn. VD lộ trình KHO → Nhiệt luyện → MNC.
+// Nhiều mã hàng: gộp các lộ trình, giữ quan hệ trước/sau. Công đoạn ngoài lộ trình xếp cuối.
+function orderColumnsByRouting(cols, rows) {
+  const routes = [];
+  const seenCodes = new Set();
+  (rows || []).forEach((r) => {
+    const code = String(r.product_code || "").toUpperCase();
+    if (!code || seenCodes.has(code)) return;
+    seenCodes.add(code);
+    const p = productsCache.find((x) => String(x.product_code || "").toUpperCase() === code);
+    if (!p) return;
+    try {
+      const steps = typeof p.routing_map === "string" ? JSON.parse(p.routing_map) : p.routing_map || [];
+      const ids = steps
+        .slice()
+        .sort((a, b) => (a.order || 0) - (b.order || 0))
+        .map((s) => String(s.stage_id || "").toUpperCase())
+        .filter(Boolean);
+      if (ids.length) routes.push(ids);
+    } catch (e) {}
+  });
+  if (routes.length === 0) return cols;
+
+  // Gộp các lộ trình thành 1 thứ tự chung
+  const merged = [];
+  routes.forEach((ids) => {
+    ids.forEach((id, i) => {
+      if (merged.includes(id)) return;
+      // công đoạn đứng trước / đứng sau gần nhất đã có trong danh sách
+      let prevIdx = -1;
+      for (let k = i - 1; k >= 0; k--) {
+        prevIdx = merged.indexOf(ids[k]);
+        if (prevIdx !== -1) break;
+      }
+      let nextIdx = -1;
+      for (let k = i + 1; k < ids.length; k++) {
+        nextIdx = merged.indexOf(ids[k]);
+        if (nextIdx !== -1) break;
+      }
+      // Ưu tiên chèn sát trước công đoạn đứng sau (giữ nguyên thứ tự các lộ trình đã gộp),
+      // nếu không được thì chèn ngay sau công đoạn đứng trước, cuối cùng là cuối danh sách.
+      if (nextIdx !== -1 && nextIdx > prevIdx) merged.splice(nextIdx, 0, id);
+      else if (prevIdx !== -1) merged.splice(prevIdx + 1, 0, id);
+      else merged.push(id);
+    });
+  });
+
+  const rank = (c) => {
+    const i = merged.indexOf(String(c.id).toUpperCase());
+    return i === -1 ? Number.MAX_SAFE_INTEGER : i;
+  };
+  const globalIdx = new Map(cols.map((c, i) => [c.id, i]));
+  return cols
+    .slice()
+    .sort((a, b) => rank(a) - rank(b) || globalIdx.get(a.id) - globalIdx.get(b.id));
 }
 
 // Tổng giờ chuẩn của LOT = Tổng SL x tổng giờ/pcs của lộ trình
@@ -2286,6 +2572,17 @@ function lotHoursInfo(row) {
     missing: t.missing,
     perStage: t.perStage,
   };
+}
+
+// Bảng có 2 hàng tiêu đề (tên công đoạn / OK-NG): hàng 2 phải dính ngay dưới hàng 1
+function stickySecondHeaderRow(table) {
+  if (!table) return;
+  const rows = table.querySelectorAll("thead tr");
+  if (rows.length < 2) return;
+  const h = rows[0].querySelector("th:not([rowspan])")?.getBoundingClientRect().height ||
+    rows[0].getBoundingClientRect().height / 2;
+  if (!h) return; // bảng đang ẩn (vẽ ngầm): lần vẽ sau khi tab hiện sẽ đo lại
+  rows[1].querySelectorAll("th").forEach((th) => (th.style.top = `${Math.round(h)}px`));
 }
 
 function renderMatrixTable(rows) {
@@ -2307,6 +2604,7 @@ function renderMatrixTable(rows) {
 
   tableHTML += `<th rowspan="2" style="vertical-align: middle; background:#fff1f2; color:var(--maroon);">TỔNG NG</th>`;
   tableHTML += `<th rowspan="2" style="vertical-align: middle; background:#ecfdf5; color:var(--green);">KHO (OK)</th>`;
+  tableHTML += `<th rowspan="2" style="vertical-align: middle; background:#eff6ff; color:#1d4ed8;">ĐÃ GIAO</th>`;
   tableHTML += `</tr><tr>`;
 
   activeCols.forEach((col) => {
@@ -2317,12 +2615,13 @@ function renderMatrixTable(rows) {
   tableHTML += `</tr></thead><tbody>`;
 
   if (rows.length === 0) {
-    tableHTML += `<tr><td colspan="${activeCols.length * 2 + 7}" style="text-align: center; padding: 24px;">Không tìm thấy dữ liệu phù hợp với bộ lọc.</td></tr>`;
+    tableHTML += `<tr><td colspan="${activeCols.length * 2 + 8}" style="text-align: center; padding: 24px;">Không tìm thấy dữ liệu phù hợp với bộ lọc.</td></tr>`;
   }
 
   let sumTotal = 0;
   let sumAllNG = 0;
   let sumKho = 0;
+  let sumShipped = 0;
   const colSums = {};
   activeCols.forEach((c) => {
     colSums[c.id] = { good: 0, ng: 0 };
@@ -2333,6 +2632,7 @@ function renderMatrixTable(rows) {
     sumTotal += row.total_qty;
     sumAllNG += row.total_ng;
     sumKho += row.finished_qty;
+    sumShipped += row.shipped_qty || 0;
     const hi = lotHoursInfo(row);
     sumHours += hi.hours;
     let hoursCell = `<td class="col-hours"><span class="cell-empty">-</span></td>`;
@@ -2354,41 +2654,20 @@ function renderMatrixTable(rows) {
     activeCols.forEach((col) => {
       const stg = row.stages[col.id];
       const bg = LINE_COLORS[col.line_id] || "transparent";
-      let timeStr = "Chưa thao tác";
-      if (stg && stg.date) {
-        try {
-          timeStr = new Date(stg.date.replace(" ", "T") + "Z")
-            .toLocaleString("vi-VN", {
-              timeZone: "Asia/Ho_Chi_Minh",
-              hour12: false,
-              day: "2-digit",
-              month: "2-digit",
-              year: "numeric",
-              hour: "2-digit",
-              minute: "2-digit",
-            })
-            .replace(",", "");
-        } catch (e) {}
-      }
-
       const goodVal = stg ? stg.good : 0;
       const ngVal = stg ? stg.ng : 0;
       colSums[col.id].good += goodVal;
       colSums[col.id].ng += ngVal;
 
+      // Ô OK: đang tồn + từng lần nhận vào + từng lần chuyển đi
       const stageHrs = hi.perStage[String(col.id).toUpperCase()] || 0;
-      if (goodVal > 0 && stageHrs > 0) {
-        timeStr += ` · ${goodVal} pcs × ${formatHours(stageHrs)} = ${formatHours(goodVal * stageHrs)}`;
-      }
-      tableHTML +=
-        goodVal > 0
-          ? `<td class="has-tooltip" data-time="${esc(timeStr)}" style="background-color: ${bg}; text-align:center;"><span class="badge-good">${goodVal}</span></td>`
-          : `<td style="background-color: ${bg}; text-align:center;"><span class="cell-empty">-</span></td>`;
+      const okTip = okCellTooltip(row, col, goodVal, stg, stageHrs);
+      tableHTML += `<td class="has-tooltip tip-multi" data-time="${esc(okTip)}" style="background-color: ${bg}; text-align:center;">${goodVal > 0 ? `<span class="badge-good">${goodVal}</span>` : emptyCellHtml(okTip)}</td>`;
 
-      tableHTML +=
-        ngVal > 0
-          ? `<td class="has-tooltip" data-time="Phát sinh ${ngVal} NG tại ${esc(col.stage_name)}" style="background-color: ${bg}; text-align:center; border-right: 2px solid rgba(0,0,0,0.08);"><span class="badge-ng">${ngVal}</span></td>`
-          : `<td style="background-color: ${bg}; text-align:center; border-right: 2px solid rgba(0,0,0,0.08);"><span class="cell-empty">-</span></td>`;
+      // Ô NG: đỏ = tại line, tím = Kho NG Kensa, kèm từng lần ghi nhận / chuyển kho / xử lý
+      const ngTip = ngCellTooltip(row, col, stg);
+      const ngAttrs = ngTip ? ` class="has-tooltip tip-multi" data-time="${esc(ngTip)}"` : "";
+      tableHTML += `<td${ngAttrs} style="background-color: ${bg}; text-align:center; border-right: 2px solid rgba(0,0,0,0.08);">${ngVal > 0 ? ngBadges(stg) : emptyCellHtml(ngTip)}</td>`;
     });
 
     if (row.total_ng > 0) {
@@ -2403,7 +2682,8 @@ function renderMatrixTable(rows) {
       tableHTML += `<td style="background:#fff1f2; color:#94a3b8;">0</td>`;
     }
 
-    tableHTML += `<td style="background:#ecfdf5; font-weight:bold; color:var(--green);">${row.finished_qty > 0 ? row.finished_qty : "-"}</td></tr>`;
+    tableHTML += `<td style="background:#ecfdf5; font-weight:bold; color:var(--green);">${row.finished_qty > 0 ? row.finished_qty : "-"}</td>`;
+    tableHTML += `<td style="background:#eff6ff; font-weight:bold; color:#1d4ed8;">${row.shipped_qty > 0 ? row.shipped_qty : "-"}</td></tr>`;
   });
 
   tableHTML += `</tbody>`;
@@ -2422,11 +2702,13 @@ function renderMatrixTable(rows) {
 
     tableHTML += `<td style="font-weight:bold; color:var(--maroon); background:#ffe4e6;">${sumAllNG}</td>`;
     tableHTML += `<td style="font-weight:bold; color:var(--green); background:#d1fae5;">${sumKho}</td>`;
+    tableHTML += `<td style="font-weight:bold; color:#1d4ed8; background:#dbeafe;">${sumShipped}</td>`;
     tableHTML += `</tr></tfoot>`;
   }
 
   tableHTML += `</table>`;
   container.innerHTML = tableHTML;
+  stickySecondHeaderRow(container.querySelector("table"));
 }
 
 window.exportMatrixExcel = function () {
@@ -2440,11 +2722,12 @@ window.exportMatrixExcel = function () {
   const codeFilter = document.getElementById("search-code")?.value || "Tất cả";
   const lotFilter = document.getElementById("search-lot")?.value || "Tất cả";
   const cols = getActiveColumns(filteredMatrixRows);
-  const totalTableCols = cols.length * 2 + 7;
+  const totalTableCols = cols.length * 2 + 8;
 
   let sumTotal = 0;
   let sumAllNG = 0;
   let sumKho = 0;
+  let sumShipped = 0;
   const colSums = {};
   cols.forEach((c) => {
     colSums[c.id] = { good: 0, ng: 0 };
@@ -2486,6 +2769,7 @@ window.exportMatrixExcel = function () {
 
   html += `<th rowspan="2" class="th-ng">TỔNG NG</th>
           <th rowspan="2" class="th-ok">KHO (OK)</th>
+          <th rowspan="2" class="th-ok">ĐÃ GIAO</th>
         </tr>
         <tr>`;
 
@@ -2500,6 +2784,7 @@ window.exportMatrixExcel = function () {
     sumTotal += row.total_qty;
     sumAllNG += row.total_ng;
     sumKho += row.finished_qty;
+    sumShipped += row.shipped_qty || 0;
     const hi = lotHoursInfo(row);
     sumHours += hi.hours;
 
@@ -2522,7 +2807,8 @@ window.exportMatrixExcel = function () {
     });
 
     html += `<td class="td-total-ng">${row.total_ng}</td>`;
-    html += `<td class="td-kho">${row.finished_qty}</td></tr>`;
+    html += `<td class="td-kho">${row.finished_qty}</td>`;
+    html += `<td class="td-kho">${row.shipped_qty || 0}</td></tr>`;
   });
 
   html += `</tbody><tfoot>
@@ -2538,6 +2824,7 @@ window.exportMatrixExcel = function () {
 
   html += `<td class="td-total-ng">${sumAllNG}</td>
       <td class="td-kho">${sumKho}</td>
+      <td class="td-kho">${sumShipped}</td>
     </tr>
   </tfoot></table></body></html>`;
 
@@ -2561,7 +2848,7 @@ window.exportMatrixCSV = function () {
     headers.push(`${c.stage_name} (OK)`);
     headers.push(`${c.stage_name} (NG)`);
   });
-  headers.push("TỔNG NG", "KHO (OK)");
+  headers.push("TỔNG NG", "KHO (OK)", "ĐÃ GIAO");
 
   let csv = "\uFEFF" + headers.map((h) => `"${h}"`).join(",") + "\n";
 
@@ -2581,7 +2868,7 @@ window.exportMatrixCSV = function () {
       line.push(stg ? stg.good : 0);
       line.push(stg ? stg.ng : 0);
     });
-    line.push(row.total_ng, row.finished_qty);
+    line.push(row.total_ng, row.finished_qty, row.shipped_qty || 0);
     csv +=
       line.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(",") + "\n";
   });
@@ -2644,6 +2931,9 @@ function populateHistoryFilters() {
     document.getElementById("hist-suggest-ld").innerHTML = suggestHTML;
 }
 
+const NG_LOG_TYPES = ["NG", "NG_TRANSFER", "REWORK", "SCRAP"];
+const LOG_TYPE_LABELS = { NG_TRANSFER: "Chuyển Kho NG", ADJUST: "Sửa LOT", SHIP: "Giao khách" };
+
 window.filterHistoryLog = function (role) {
   const isLd = role === "leader";
   const dateFrom =
@@ -2681,7 +2971,7 @@ window.filterHistoryLog = function (role) {
     if (typeVal === "PASS") {
       matchType = log.type === "PASS";
     } else if (typeVal === "NG") {
-      matchType = log.type !== "PASS";
+      matchType = NG_LOG_TYPES.includes(log.type);
     }
 
     let matchKw = true;
@@ -2711,8 +3001,9 @@ window.filterHistoryLog = function (role) {
     const sumPass = filtered
       .filter((l) => l.type === "PASS")
       .reduce((acc, l) => acc + (Number(l.qty) || 0), 0);
+    // Chỉ cộng loại NG (lúc phát sinh), không cộng trùng các bước chuyển kho / rework / scrap sau đó
     const sumNg = filtered
-      .filter((l) => l.type !== "PASS")
+      .filter((l) => l.type === "NG")
       .reduce((acc, l) => acc + (Number(l.qty) || 0), 0);
     const sumEl = document.getElementById("history-summary-admin");
     if (sumEl) {
@@ -2743,7 +3034,14 @@ function renderHistoryTable(data, tbodyId) {
         const typeStyle =
           log.type === "PASS"
             ? "color:#22835a; font-weight:bold;"
-            : "color:#a52e3b; font-weight:bold;";
+            : log.type === "SHIP"
+              ? "color:#1d4ed8; font-weight:bold;"
+              : log.type === "NG_TRANSFER"
+              ? "color:#6d28d9; font-weight:bold;"
+              : NG_LOG_TYPES.includes(log.type)
+                ? "color:#a52e3b; font-weight:bold;"
+                : "color:#64748b; font-weight:600;";
+        const typeLabel = LOG_TYPE_LABELS[log.type] || log.type || "-";
         const nameStr = log.full_name
           ? `${log.full_name} (${log.username})`
           : log.username || "Hệ thống";
@@ -2753,10 +3051,10 @@ function renderHistoryTable(data, tbodyId) {
           <td>${esc(nameStr)}</td>
           <td style="color:var(--navy); font-weight:bold;">${esc(log.product_code || "-")}</td>
           <td style="font-weight:bold;">${esc(log.po_id || "-")}</td>
-          <td style="${typeStyle}">${esc(log.type || "-")}</td>
+          <td style="${typeStyle}"${log.note ? ` class="has-tooltip" data-time="${esc(log.note)}"` : ""}>${esc(typeLabel)}${log.note ? " ⓘ" : ""}</td>
           <td style="font-weight:bold;">${esc(log.qty || 0)}</td>
-          <td>${esc(getStageNameById(log.from_stage))}</td>
-          <td>${esc(getStageNameById(log.to_stage))}</td>
+          <td>${esc(stageDisplayName(log.from_stage))}</td>
+          <td>${esc(stageDisplayName(log.to_stage))}</td>
         </tr>`;
       })
       .join("");
@@ -2812,8 +3110,8 @@ window.exportHistoryExcel = function () {
       <td>${esc(log.po_id || "-")}</td>
       <td>${esc(log.type || "-")}</td>
       <td>${esc(log.qty || 0)}</td>
-      <td>${esc(getStageNameById(log.from_stage))}</td>
-      <td>${esc(getStageNameById(log.to_stage))}</td>
+      <td>${esc(stageDisplayName(log.from_stage))}</td>
+      <td>${esc(stageDisplayName(log.to_stage))}</td>
     </tr>`;
   });
 
@@ -2830,6 +3128,14 @@ window.exportHistoryExcel = function () {
 // ==========================================
 // 7. LEADER: TẢI HÀNG CHỜ & KÉO ĐẨY NHANH
 // ==========================================
+// Vòng làm mới 5 giây của màn Leader
+function leaderTick() {
+  fetchPendingPOs();
+  fetchLeaderReport();
+  fetchLeaderNgList();
+  fetchKhoNg();
+}
+
 async function fetchPendingPOs() {
   if (!currentUser || (currentUser.role !== "LEADER" && !adminViewLine)) return;
   try {
@@ -2859,6 +3165,121 @@ async function fetchPendingPOs() {
     populateLeaderSearchDropdowns();
   } catch (error) {}
 }
+
+// ==========================================
+// LEADER: TAB BÁO CÁO (chỉ xem, các công đoạn thuộc line của mình)
+// ==========================================
+let leaderReportRows = [];
+let leaderReportCols = [];
+
+async function fetchLeaderReport() {
+  const tab = document.getElementById("tab-report-leader");
+  if (!tab || tab.classList.contains("hidden")) return; // chỉ tải khi tab đang mở
+  const line = effectiveLine();
+  if (!line) return;
+  if (productsCache.length === 0) await fetchProductsList();
+  try {
+    const res = await apiFetch(`${API_BASE_URL}/api/dashboard/matrix?t=${Date.now()}`, {
+      cache: "no-store",
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.matrix) {
+      showMatrixLoadError(data.error || `Máy chủ trả lỗi ${res.status}`);
+      return;
+    }
+    leaderReportCols = globalStages.filter(
+      (s) => String(s.line_id).toUpperCase() === String(line).toUpperCase(),
+    );
+    buildMovesIndex(data.moves);
+    leaderReportRows = buildMatrixRows(data, leaderReportCols)
+      .filter((r) =>
+        leaderReportCols.some(
+          (c) =>
+            (r.stages[c.id]?.good || 0) > 0 ||
+            (r.stages[c.id]?.ng || 0) > 0 ||
+            lotHasStageHistory(r.po_number, c.id),
+        ),
+      )
+      .sort(compareLotRows);
+    // Cột theo luồng công việc (lộ trình) của các LOT đang có ở line
+    leaderReportCols = orderColumnsByRouting(leaderReportCols, leaderReportRows);
+    renderLeaderReport();
+    const upd = document.getElementById("leader-report-updated");
+    if (upd) {
+      upd.textContent = `Cập nhật lúc ${new Date().toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" })}`;
+    }
+  } catch (e) {
+    console.error("Lỗi tải báo cáo leader:", e);
+  }
+}
+
+window.renderLeaderReport = function () {
+  const box = document.getElementById("leader-report-container");
+  if (!box) return;
+  const kw = (document.getElementById("leader-report-search")?.value || "").trim().toUpperCase();
+  const rows = leaderReportRows.filter(
+    (r) =>
+      !kw ||
+      String(r.po_number).toUpperCase().includes(kw) ||
+      String(r.product_code).toUpperCase().includes(kw),
+  );
+  const cols = leaderReportCols;
+  if (cols.length === 0) {
+    box.innerHTML = `<p style="padding:14px; text-align:center;">Line chưa có công đoạn nào.</p>`;
+    return;
+  }
+  let html = `<table class="matrix-table"><thead><tr>
+    <th rowspan="2" class="col-lot">Số LOT</th>
+    <th rowspan="2">Mã Hàng</th>
+    <th rowspan="2">Tổng SL</th>
+    <th rowspan="2">Tổng giờ</th>`;
+  cols.forEach((c) => {
+    const bg = LINE_COLORS[c.line_id] || "#edf2f7";
+    html += `<th colspan="2" style="background:${bg};">${esc(c.stage_name)}</th>`;
+  });
+  html += `</tr><tr>`;
+  cols.forEach((c) => {
+    const bg = LINE_COLORS[c.line_id] || "#edf2f7";
+    html += `<th style="background:${bg}; color:#22835a;">OK</th><th style="background:${bg}; color:#a52e3b;">NG</th>`;
+  });
+  html += `</tr></thead><tbody>`;
+  if (rows.length === 0) {
+    html += `<tr><td colspan="${cols.length * 2 + 4}" style="text-align:center; padding:18px;">Không có LOT nào tại line.</td></tr>`;
+  }
+  const sum = {};
+  cols.forEach((c) => (sum[c.id] = { good: 0, ng: 0 }));
+  rows.forEach((r) => {
+    const hi = lotHoursInfo(r);
+    html += `<tr>
+      <td class="col-lot" style="font-weight:bold; color:var(--navy);">${esc(r.po_number)}</td>
+      <td><span class="wip-product-code wip-product-code-sm">${esc(r.product_code)}</span></td>
+      <td style="font-weight:bold;">${r.total_qty}</td>
+      <td class="col-hours">${hi.hasAny ? esc(formatHours(hi.hours)) : "-"}</td>`;
+    cols.forEach((c) => {
+      const st = r.stages[c.id] || {};
+      const g = Number(st.good) || 0;
+      const n = Number(st.ng) || 0;
+      sum[c.id].good += g;
+      sum[c.id].ng += n;
+      const okTip = okCellTooltip(r, c, g, st, 0);
+      html += `<td class="has-tooltip tip-multi" data-time="${esc(okTip)}">${g > 0 ? `<span class="badge-good">${g}</span>` : emptyCellHtml(okTip)}</td>`;
+      const ngTip = ngCellTooltip(r, c, st);
+      html += `<td${ngTip ? ` class="has-tooltip tip-multi" data-time="${esc(ngTip)}"` : ""}>${n > 0 ? ngBadges(st) : emptyCellHtml(ngTip)}</td>`;
+    });
+    html += `</tr>`;
+  });
+  html += `</tbody>`;
+  if (rows.length > 0) {
+    html += `<tfoot><tr class="matrix-tfoot-row"><td colspan="4" style="text-align:right; font-weight:bold;">TỔNG (${rows.length} LOT):</td>`;
+    cols.forEach((c) => {
+      html += `<td style="font-weight:bold; color:#22835a;">${sum[c.id].good}</td><td style="font-weight:bold; color:#a52e3b;">${sum[c.id].ng}</td>`;
+    });
+    html += `</tr></tfoot>`;
+  }
+  html += `</table>`;
+  box.innerHTML = html;
+  stickySecondHeaderRow(box.querySelector("table"));
+};
 
 window.populateLeaderSearchDropdowns = function () {
   const productList = document.getElementById("leader-product-list");
@@ -2968,9 +3389,10 @@ function renderLeaderPOs(data) {
       card.style.borderLeft = "4px solid var(--green)";
       card.style.cursor = "pointer";
       card.onclick = () => quickSelectLeaderPO(optionValue);
+      const gcnTag = gcnBadge(po.from_stage, po.to_stage_name);
       card.innerHTML = `
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-          <h3 style="color: var(--navy); margin:0;">${esc(po.po_number)} <span style="font-size: 13px; color: var(--gray-dark);">(${esc(po.product_code)})</span></h3>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; gap:8px; flex-wrap:wrap;">
+          <h3 style="color: var(--navy); margin:0;">${esc(po.po_number)} <span class="wip-product-code">${esc(po.product_code)}</span> ${gcnTag}</h3>
           <span class="btn-chip" style="background:#eaf1f8; color:var(--navy);">Chạm để giao ➔</span>
         </div>
         <p style="margin-bottom: 4px;">📦 Tồn tại trạm: <strong class="text-primary" style="font-size: 17px;">${esc(po.qty_available)}</strong></p>
@@ -3007,6 +3429,403 @@ window.quickSelectLeaderPO = function (optionValue) {
   }
 };
 
+// Gia công ngoài: trạng thái GCN của LOT theo công đoạn hiện tại và công đoạn kế
+//  - Kiểu 1 bước: Đi GCN → công đoạn kế      => ở Đi GCN là "đang gia công ngoài"
+//  - Kiểu 2 bước: Đi GCN → Nhận GCN → ...    => ở Đi GCN là "chờ đi", ở Nhận GCN là "đang gia công"
+// Trả về "OUT" (chờ đi), "AT" (đang ở nhà gia công) hoặc "" (không phải GCN)
+function gcnState(fromStage, toStage) {
+  const st = String(fromStage || "").toUpperCase();
+  if (st === "XUAT_GCN") return String(toStage || "").toUpperCase() === "NHAN_GCN" ? "OUT" : "AT";
+  if (st === "NHAN_GCN") return "AT";
+  return "";
+}
+function gcnBadge(fromStage, toStage) {
+  const s = gcnState(fromStage, toStage);
+  if (s === "OUT") return `<span class="gcn-badge gcn-out">🚚 Chờ đi GCN</span>`;
+  if (s === "AT") return `<span class="gcn-badge gcn-in">🏭 Đang gia công ngoài</span>`;
+  return "";
+}
+function updateMoveButtonForStage(stageId, toStage) {
+  const btn = document.getElementById("btn-submit-move");
+  const s = gcnState(stageId, toStage);
+  if (btn) {
+    btn.textContent =
+      moveMode === "NG"
+        ? "⚠ Ghi nhận NG tại line"
+        : s === "OUT"
+        ? "🚚 Xác nhận ĐI gia công ngoài"
+        : s === "AT"
+          ? "📥 Xác nhận NHẬN hàng gia công về"
+          : "Xác Nhận Chuyển Công Đoạn";
+  }
+}
+
+// ===== Bảng Giao: 2 chế độ "Giao PASS" và "Ghi nhận NG" =====
+let moveMode = "PASS";
+window.setMoveMode = function (mode) {
+  moveMode = mode === "NG" ? "NG" : "PASS";
+  document.getElementById("mode-pass")?.classList.toggle("active", moveMode === "PASS");
+  document.getElementById("mode-ng")?.classList.toggle("active", moveMode === "NG");
+  document.getElementById("group-qty-pass")?.classList.toggle("hidden", moveMode === "NG");
+  document.getElementById("group-qty-ng")?.classList.toggle("hidden", moveMode === "PASS");
+  document.getElementById("leader-ng-line-box")?.classList.toggle("hidden", moveMode === "PASS");
+  const passEl = document.getElementById("qty-pass");
+  const ngEl = document.getElementById("qty-ng");
+  if (moveMode === "NG") {
+    if (passEl) passEl.value = 0;
+    if (ngEl) ngEl.value = "";
+    fetchLeaderNgList();
+  } else {
+    if (ngEl) ngEl.value = 0;
+    onLeaderSelectPO();
+  }
+  let sel = {};
+  try {
+    sel = JSON.parse(document.getElementById("po-select")?.value || "{}") || {};
+  } catch (e) {}
+  updateMoveButtonForStage(sel.from_stage, sel.to_stage_name);
+};
+
+// NG đang giữ tại line của mình, có nút chuyển sang Kho NG Kensa
+async function fetchLeaderNgList() {
+  const box = document.getElementById("leader-ng-line-list");
+  if (!box || document.getElementById("leader-ng-line-box")?.classList.contains("hidden")) return;
+  try {
+    const res = await apiFetch(`${API_BASE_URL}/api/ng/list?t=${Date.now()}`, { cache: "no-store" });
+    const data = await res.json();
+    const line = String(effectiveLine()).toUpperCase();
+    const items = (data.data || []).filter(
+      (x) => x.location === "LINE" && String(x.line_id).toUpperCase() === line,
+    );
+    if (items.length === 0) {
+      box.innerHTML = `<p class="muted-small" style="padding:10px; text-align:center;">Line không giữ NG nào.</p>`;
+      return;
+    }
+    box.innerHTML = items
+      .map(
+        (x) => `<div class="ng-line-row">
+          <div class="ng-line-info">
+            <strong>${esc(x.lot_number)}</strong> <span class="wip-product-code wip-product-code-sm">${esc(x.product_code)}</span>
+            <div class="muted-small">${esc(getStageNameById(x.stage_id))} · NG <span class="badge-ng">${x.ng_qty}</span></div>
+          </div>
+          <input type="number" class="ng-transfer-qty" min="1" max="${x.ng_qty}" value="${x.ng_qty}" inputmode="numeric" aria-label="Số NG chuyển" />
+          <button type="button" class="btn btn-ngk" data-lot="${esc(x.lot_number)}" data-stage="${esc(x.stage_id)}" data-max="${x.ng_qty}" onclick="transferNgToKensa(this)">➔ Kho NG Kensa</button>
+        </div>`,
+      )
+      .join("");
+  } catch (e) {
+    console.error("Lỗi tải NG tại line:", e);
+  }
+}
+
+window.transferNgToKensa = async function (btn) {
+  if (adminViewLine) return notify("Admin đang ở chế độ chỉ xem, không thao tác được.");
+  const qty = parseInt(btn.parentElement.querySelector(".ng-transfer-qty")?.value) || 0;
+  const max = Number(btn.dataset.max) || 0;
+  if (qty <= 0 || qty > max) return notify(`Số NG chuyển phải từ 1 đến ${max}!`);
+  const ok = await confirmDialog(
+    `Chuyển ${qty} NG của LOT ${btn.dataset.lot} (${getStageNameById(btn.dataset.stage)}) sang Kho NG Kensa?`,
+    { okText: "Chuyển kho" },
+  );
+  if (!ok) return;
+  btn.disabled = true;
+  try {
+    const res = await apiFetch(`${API_BASE_URL}/api/ng/transfer`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ lot_number: btn.dataset.lot, stage: btn.dataset.stage, qty }),
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) return notify("Không chuyển được: " + (out.error || "API từ chối"));
+    notify(`Đã chuyển ${qty} NG sang Kho NG Kensa.`);
+    fetchLeaderNgList();
+  } catch (e) {
+    notify("Lỗi kết nối API khi chuyển NG!");
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+// ===== Leader line Kiểm tra: tab Kho NG (xử lý SCRAP / REWORK) =====
+function getKensaLineClient() {
+  const norm = (v) =>
+    String(v || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/gi, "d").toLowerCase().trim();
+  const hub =
+    globalStages.find((s) => String(s.id).toUpperCase() === "KIEM_TRA") ||
+    globalStages.find((s) => norm(s.stage_name) === "kiem tra");
+  return hub ? String(hub.line_id || "").toUpperCase() : "KENSA";
+}
+function updateLeaderExtraTabs() {
+  const line = String(effectiveLine()).toUpperCase();
+  const isKensa = line === getKensaLineClient();
+  document.getElementById("tab-btn-kho-ng")?.classList.toggle("hidden", !isKensa);
+  document.getElementById("tab-btn-ship")?.classList.toggle("hidden", line !== SHIP_LINE_CLIENT);
+}
+
+// ===== Leader ASSY: tab Giao khách (hàng OK trong kho -> khách hàng, vẫn theo LOT) =====
+const SHIP_LINE_CLIENT = "ASSY";
+let finishedLots = [];
+let customerList = [];
+let shipComboReady = false;
+
+async function fetchShipData() {
+  const tab = document.getElementById("tab-ship");
+  if (!tab || tab.classList.contains("hidden")) return;
+  try {
+    const [fRes, cRes, sRes] = await Promise.all([
+      apiFetch(`${API_BASE_URL}/api/finished?t=${Date.now()}`, { cache: "no-store" }),
+      apiFetch(`${API_BASE_URL}/api/customers?t=${Date.now()}`, { cache: "no-store" }),
+      apiFetch(`${API_BASE_URL}/api/shipments?limit=50&t=${Date.now()}`, { cache: "no-store" }),
+    ]);
+    finishedLots = (await fRes.json()).data || [];
+    customerList = (await cRes.json()).data || [];
+    const shipments = (await sRes.json()).data || [];
+    renderShipForm();
+    renderShipHistory(shipments);
+  } catch (e) {
+    console.error("Lỗi tải dữ liệu giao hàng:", e);
+  }
+}
+
+function renderShipForm() {
+  const sel = document.getElementById("ship-lot");
+  const countEl = document.getElementById("ship-count");
+  if (countEl) countEl.textContent = finishedLots.length;
+  if (!sel) return;
+  const keep = sel.value;
+  sel.innerHTML =
+    `<option value="">-- Chọn LOT trong Kho OK (${finishedLots.length}) --</option>` +
+    finishedLots
+      .map(
+        (f) =>
+          `<option value="${esc(f.lot_number)}" data-qty="${esc(f.qty)}">${esc(f.lot_number)} [${esc(f.product_code)}] - Tồn kho: ${esc(f.qty)}</option>`,
+      )
+      .join("");
+  if (keep && finishedLots.some((f) => f.lot_number === keep)) sel.value = keep;
+  if (!shipComboReady) {
+    setupCombo(
+      "ship-customer",
+      "ship-customer-btn",
+      "ship-customer-list",
+      () => customerList.map((c) => ({ value: c.customer_name, label: "" })),
+      null,
+    );
+    shipComboReady = true;
+  }
+}
+
+window.onSelectShipLot = function () {
+  const sel = document.getElementById("ship-lot");
+  const opt = sel?.selectedOptions?.[0];
+  const qtyEl = document.getElementById("ship-qty");
+  if (qtyEl) qtyEl.value = opt && opt.dataset.qty ? opt.dataset.qty : "";
+};
+
+function renderShipHistory(list) {
+  const box = document.getElementById("ship-history");
+  if (!box) return;
+  if (!list.length) {
+    box.innerHTML = `<p class="muted-small" style="padding:10px; text-align:center;">Chưa có lần giao hàng nào.</p>`;
+    return;
+  }
+  box.innerHTML = `<table class="matrix-table"><thead><tr>
+      <th>Ngày giao</th><th class="col-lot">Số LOT</th><th>Mã hàng</th><th>Khách hàng</th><th>SL</th><th>Ghi chú</th>
+    </tr></thead><tbody>${list
+      .map(
+        (x) => `<tr>
+        <td>${esc(formatDateVN(x.ship_date || String(x.created_at || "").slice(0, 10)))}</td>
+        <td class="col-lot" style="font-weight:bold; color:var(--navy);">${esc(x.lot_number)}</td>
+        <td>${esc(x.product_code || "-")}</td>
+        <td style="font-weight:600;">${esc(x.customer_name || "-")}</td>
+        <td style="font-weight:bold; color:#1d4ed8;">${esc(x.qty)}</td>
+        <td style="white-space:normal;">${esc(x.note || "")}</td>
+      </tr>`,
+      )
+      .join("")}</tbody></table>`;
+}
+
+window.submitShipment = async function () {
+  if (adminViewLine) return notify("Admin đang ở chế độ chỉ xem, không thao tác được.");
+  const sel = document.getElementById("ship-lot");
+  const lot = sel?.value || "";
+  const max = Number(sel?.selectedOptions?.[0]?.dataset.qty) || 0;
+  const customer = (document.getElementById("ship-customer")?.value || "").trim();
+  const qty = parseInt(document.getElementById("ship-qty")?.value) || 0;
+  const shipDate = document.getElementById("ship-date")?.value || "";
+  const note = (document.getElementById("ship-note")?.value || "").trim();
+  if (!lot) return notify("Vui lòng chọn LOT trong Kho OK!");
+  if (!customer) return notify("Vui lòng nhập hoặc chọn khách hàng!");
+  if (qty <= 0 || qty > max) return notify(`Số lượng giao phải từ 1 đến ${max}!`);
+  const isNew = !customerList.some((c) => c.customer_name.toUpperCase() === customer.toUpperCase());
+  const ok = await confirmDialog(
+    `Giao ${qty} pcs của LOT ${lot}\nKhách hàng: ${customer}${isNew ? " (khách mới, sẽ được lưu)" : ""}\nNgày giao: ${formatDateVN(shipDate) || "-"}\n\nXác nhận giao hàng?`,
+    { okText: "Xác nhận giao" },
+  );
+  if (!ok) return;
+  const btn = document.getElementById("btn-ship");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await apiFetch(`${API_BASE_URL}/api/ship`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ lot_number: lot, customer_name: customer, qty, ship_date: shipDate, note }),
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) return notify("Không giao được: " + (out.error || "API từ chối"));
+    notify(`Đã giao ${qty} pcs LOT ${lot} cho ${out.customer || customer}.`);
+    document.getElementById("ship-qty").value = "";
+    document.getElementById("ship-note").value = "";
+    fetchShipData();
+  } catch (e) {
+    notify("Lỗi kết nối API khi giao hàng!");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+};
+
+
+let khoNgItems = [];
+async function fetchKhoNg() {
+  const tab = document.getElementById("tab-kho-ng");
+  if (!tab || tab.classList.contains("hidden")) return;
+  try {
+    const res = await apiFetch(`${API_BASE_URL}/api/ng/list?t=${Date.now()}`, { cache: "no-store" });
+    const data = await res.json();
+    khoNgItems = data.data || [];
+    renderKhoNg();
+  } catch (e) {
+    console.error("Lỗi tải Kho NG:", e);
+  }
+}
+
+function renderKhoNg() {
+  const box = document.getElementById("kho-ng-list");
+  if (!box) return;
+  const kho = khoNgItems.filter((x) => x.location === "KHO");
+  const line = khoNgItems.filter((x) => x.location === "LINE");
+  const countEl = document.getElementById("kho-ng-count");
+  if (countEl) countEl.textContent = kho.length;
+  const rowHtml = (x) => `<div class="ng-line-row">
+      <div class="ng-line-info">
+        <strong>${esc(x.lot_number)}</strong> <span class="wip-product-code wip-product-code-sm">${esc(x.product_code)}</span>
+        <div class="muted-small">Phát sinh: ${esc(getStageNameById(x.stage_id))} (Line ${esc(lineLabel(x.line_id))}) · ${x.location === "KHO" ? `<span class="badge-ngk">${x.ng_qty}</span>` : `<span class="badge-ng">${x.ng_qty}</span>`}</div>
+      </div>
+      <button type="button" class="btn btn-danger-solid btn-sm-touch" data-lot="${esc(x.lot_number)}" data-stage="${esc(x.stage_id)}" data-qty="${x.ng_qty}" data-code="${esc(x.product_code)}" onclick="resolveKhoNg(this, 'SCRAP')">Hủy</button>
+      <button type="button" class="btn btn-primary btn-sm-touch" data-lot="${esc(x.lot_number)}" data-stage="${esc(x.stage_id)}" data-qty="${x.ng_qty}" data-code="${esc(x.product_code)}" onclick="resolveKhoNg(this, 'REWORK')">Làm lại</button>
+    </div>`;
+  box.innerHTML =
+    `<h4 class="ng-section-title">📦 Trong Kho NG Kensa (${kho.length})</h4>` +
+    (kho.length ? kho.map(rowHtml).join("") : `<p class="muted-small" style="padding:8px;">Kho NG trống.</p>`) +
+    (line.length
+      ? `<h4 class="ng-section-title">⏳ NG còn giữ tại các line (${line.length})</h4>
+         <p class="muted-small" style="margin:0 0 6px;">Các line chưa chuyển về kho. Vẫn xử lý được nếu cần.</p>` +
+        line.map(rowHtml).join("")
+      : "");
+}
+
+// Công đoạn đứng ngay trước công đoạn lỗi trong lộ trình mã hàng (gợi ý trả về làm lại)
+function prevStageInRouting(productCode, stageId) {
+  const p = productsCache.find(
+    (x) => String(x.product_code || "").toUpperCase() === String(productCode || "").toUpperCase(),
+  );
+  try {
+    const ids = JSON.parse(p?.routing_map || "[]").map((st) => String(st.stage_id).toUpperCase());
+    const i = ids.indexOf(String(stageId).toUpperCase());
+    return i > 0 ? ids[i - 1] : ids[0] || "";
+  } catch (e) {
+    return "";
+  }
+}
+
+// Hộp thoại xử lý NG: số lượng + (REWORK) công đoạn trả về. Trả về { qty, return_stage } hoặc null
+function resolveNgDialog({ lot, stage, max, action, suggest }) {
+  return new Promise((resolve) => {
+    const overlay = document.createElement("div");
+    overlay.className = "confirm-overlay";
+    const stageOpts = globalStages
+      .map((s) => `<option value="${esc(s.id)}" ${s.id === suggest ? "selected" : ""}>${esc(s.stage_name)} (${esc(s.id)})</option>`)
+      .join("");
+    overlay.innerHTML = `<div class="confirm-box" role="dialog" aria-modal="true">
+        <h3 style="margin:0 0 10px; color:${action === "SCRAP" ? "var(--maroon)" : "var(--navy)"};">${action === "SCRAP" ? "Hủy hàng NG (SCRAP)" : "Trả về làm lại (REWORK)"}</h3>
+        <p class="muted-small" style="margin:0 0 10px;">LOT ${esc(lot)} · NG phát sinh tại ${esc(getStageNameById(stage))}</p>
+        <div class="input-group">
+          <label for="rng-qty">Số lượng (tối đa ${max})</label>
+          <input type="number" id="rng-qty" min="1" max="${max}" value="${max}" inputmode="numeric" />
+        </div>
+        ${action === "REWORK" ? `<div class="input-group"><label for="rng-stage">Trả về công đoạn</label><select id="rng-stage">${stageOpts}</select><small class="field-hint">Đã gợi ý công đoạn đứng trước theo lộ trình.</small></div>` : ""}
+        <div class="confirm-actions">
+          <button type="button" class="btn btn-secondary" data-act="cancel">Hủy bỏ</button>
+          <button type="button" class="btn ${action === "SCRAP" ? "btn-danger-solid" : "btn-primary"}" data-act="ok">Xác nhận</button>
+        </div>
+      </div>`;
+    document.body.appendChild(overlay);
+    const finish = (v) => {
+      document.removeEventListener("keydown", onKey, true);
+      overlay.remove();
+      resolve(v);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        finish(null);
+      }
+    };
+    document.addEventListener("keydown", onKey, true);
+    overlay.addEventListener("click", (e) => {
+      if (e.target === overlay) return finish(null);
+      const act = e.target.closest("[data-act]")?.dataset.act;
+      if (act === "cancel") finish(null);
+      if (act === "ok") {
+        finish({
+          qty: parseInt(document.getElementById("rng-qty").value) || 0,
+          return_stage: document.getElementById("rng-stage")?.value || "",
+        });
+      }
+    });
+    document.getElementById("rng-qty").focus();
+  });
+}
+
+window.resolveKhoNg = async function (btn, action) {
+  if (adminViewLine) return notify("Admin đang ở chế độ chỉ xem, không thao tác được.");
+  const lot = btn.dataset.lot;
+  const stage = btn.dataset.stage;
+  const max = Number(btn.dataset.qty) || 0;
+  const r = await resolveNgDialog({
+    lot,
+    stage,
+    max,
+    action,
+    suggest: prevStageInRouting(btn.dataset.code, stage),
+  });
+  if (!r) return;
+  if (r.qty <= 0 || r.qty > max) return notify(`Số lượng phải từ 1 đến ${max}!`);
+  if (action === "REWORK" && !r.return_stage) return notify("Vui lòng chọn công đoạn trả về!");
+  try {
+    const res = await apiFetch(`${API_BASE_URL}/api/ng/resolve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        lot_number: lot,
+        current_stage: stage,
+        qty: r.qty,
+        action,
+        return_stage: action === "REWORK" ? r.return_stage : null,
+      }),
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) return notify("Không xử lý được: " + (out.error || "API từ chối"));
+    notify(
+      action === "SCRAP"
+        ? `Đã hủy ${r.qty} NG của LOT ${lot}.`
+        : `Đã trả ${r.qty} NG của LOT ${lot} về ${getStageNameById(r.return_stage)} để làm lại.`,
+    );
+    fetchKhoNg();
+  } catch (e) {
+    notify("Lỗi kết nối API khi xử lý NG!");
+  }
+};
+
 window.onLeaderSelectPO = function () {
   const selectEl = document.getElementById("po-select");
   const infoBox = document.getElementById("leader-selected-info");
@@ -3018,9 +3837,10 @@ window.onLeaderSelectPO = function () {
   try {
     const data = JSON.parse(selectEl.value);
     infoBox.classList.remove("hidden");
-    infoBox.innerHTML = `Lô <strong>${esc(data.po_number || data.po_id)}</strong> [${esc(data.product_code || "")}] | Tồn tối đa có thể giao: <strong style="color:var(--maroon); font-size:15px;">${esc(data.max_qty)}</strong>`;
-    document.getElementById("qty-pass").value = data.max_qty;
-    document.getElementById("qty-ng").value = 0;
+    infoBox.innerHTML = `Lô <strong>${esc(data.po_number || data.po_id)}</strong> <span class="wip-product-code">${esc(data.product_code || "")}</span> | Tồn tối đa có thể giao: <strong style="color:var(--maroon); font-size:15px;">${esc(data.max_qty)}</strong>`;
+    updateMoveButtonForStage(data.from_stage, data.to_stage_name);
+    document.getElementById("qty-pass").value = moveMode === "NG" ? 0 : data.max_qty;
+    document.getElementById("qty-ng").value = moveMode === "NG" ? "" : 0;
   } catch (e) {
     infoBox.classList.add("hidden");
   }
@@ -3050,7 +3870,7 @@ window.fillMaxPassQty = function () {
   } catch (e) {}
 };
 
-window.submitMove = async function (isOutsource = false) {
+window.submitMove = async function () {
   if (adminViewLine) {
     return notify("Admin đang ở chế độ chỉ xem, không thể chuyển công đoạn.");
   }
@@ -3060,8 +3880,9 @@ window.submitMove = async function (isOutsource = false) {
   if (!selectedValue) return notify("Vui lòng chọn 1 LOT để thao tác!");
 
   const routeData = JSON.parse(selectedValue);
-  const qtyPass = parseInt(document.getElementById("qty-pass").value) || 0;
-  const qtyNg = parseInt(document.getElementById("qty-ng").value) || 0;
+  // Chế độ Giao PASS chỉ gửi PASS, chế độ Ghi nhận NG chỉ gửi NG
+  const qtyPass = moveMode === "NG" ? 0 : parseInt(document.getElementById("qty-pass").value) || 0;
+  const qtyNg = moveMode === "NG" ? parseInt(document.getElementById("qty-ng").value) || 0 : 0;
   const actionDate = document.getElementById("action-date")?.value || "";
 
   if (qtyPass + qtyNg <= 0) {
@@ -3073,16 +3894,27 @@ window.submitMove = async function (isOutsource = false) {
     );
   }
 
-  const nextName = isOutsource
-    ? "Gia công ngoài"
-    : getStageNameById(routeData.to_stage_name) || routeData.to_stage_name;
+  const gcn = gcnState(routeData.from_stage, routeData.to_stage_name);
+  const nextName =
+    gcn === "OUT"
+      ? "Gia công ngoài (đang GCN)"
+      : getStageNameById(routeData.to_stage_name) || routeData.to_stage_name;
+  const actionTitle =
+    moveMode === "NG"
+      ? "⚠ GHI NHẬN NG TẠI LINE (chưa chuyển Kho NG)\n"
+      : gcn === "OUT"
+      ? "🚚 ĐI GIA CÔNG NGOÀI\n"
+      : gcn === "AT"
+        ? "📥 NHẬN HÀNG GIA CÔNG VỀ\n"
+        : "";
   const summary =
+    actionTitle +
     `LOT ${routeData.po_number || routeData.po_id} [${routeData.product_code || ""}]\n` +
     `Từ: ${getStageNameById(routeData.from_stage)}\n` +
     (qtyPass > 0 ? `Đạt (PASS): ${qtyPass} ➔ ${nextName}\n` : "") +
     (qtyNg > 0 ? `Lỗi (NG): ${qtyNg}\n` : "") +
     `\nXác nhận chuyển?`;
-  if (!(await confirmDialog(summary, { okText: "Chuyển" }))) return;
+  if (!(await confirmDialog(summary, { okText: moveMode === "NG" ? "Ghi nhận NG" : "Chuyển" }))) return;
 
   const sendButtons = document.querySelectorAll(
     "#tab-action button[onclick^='submitMove']",
@@ -3100,19 +3932,26 @@ window.submitMove = async function (isOutsource = false) {
         qty_pass: qtyPass,
         qty_ng: qtyNg,
         action_date: actionDate,
-        is_outsource: isOutsource,
         user_id: currentUser.id,
       }),
     });
     const data = await response.json();
     if (response.ok) {
-      notify("Đã cập nhật luân chuyển công đoạn thành công!");
+      notify(
+        moveMode === "NG"
+          ? `Đã ghi nhận ${qtyNg} NG tại line. Bấm "➔ Kho NG Kensa" khi chuyển hàng đi.`
+          : "Đã cập nhật luân chuyển công đoạn thành công!",
+      );
       document.getElementById("qty-pass").value = 0;
-      document.getElementById("qty-ng").value = 0;
+      document.getElementById("qty-ng").value = moveMode === "NG" ? "" : 0;
       document.getElementById("leader-selected-info")?.classList.add("hidden");
       lastPendingDataString = "";
       await fetchPendingPOs();
-      switchTab("leader", "tab-wip");
+      if (moveMode === "NG") {
+        fetchLeaderNgList(); // ở lại tab để thấy NG vừa ghi nhận
+      } else {
+        switchTab("leader", "tab-wip");
+      }
     } else {
       notify(data.error || "Có lỗi xảy ra khi chuyển công đoạn.");
     }
@@ -3127,6 +3966,8 @@ function setDefaultDates() {
   const d = new Date().toISOString().split("T")[0];
   if (document.getElementById("po-date"))
     document.getElementById("po-date").value = d;
+  if (document.getElementById("ship-date"))
+    document.getElementById("ship-date").value = d;
   if (document.getElementById("action-date"))
     document.getElementById("action-date").value = d;
 }

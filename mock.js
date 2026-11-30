@@ -171,6 +171,19 @@
           { order: 9, stage_id: "DONG_THUNG", time_value: 20, time_unit: "s", hours_per_pcs: 0.005556 },
         ]),
       },
+      {
+        // Gia công ngoài kiểu 1 bước: Bari → Đi GCN (đang ở nhà gia công) → Kiểm tra
+        id: 3,
+        product_code: "202-020",
+        product_name: "SMC Table",
+        routing_map: JSON.stringify([
+          { order: 1, stage_id: "CAT", time_value: 24, time_unit: "s", hours_per_pcs: 0.0067 },
+          { order: 2, stage_id: "BARRY", time_value: 1.5, time_unit: "min", hours_per_pcs: 0.025 },
+          { order: 3, stage_id: "XUAT_GCN", time_value: 30, time_unit: "s", hours_per_pcs: 0.0083 },
+          { order: 4, stage_id: "KIEM_TRA", time_value: 1, time_unit: "min", hours_per_pcs: 0.0167 },
+          { order: 5, stage_id: "DONG_THUNG", time_value: 18, time_unit: "s", hours_per_pcs: 0.005 },
+        ]),
+      },
     ],
     orders: [
       {
@@ -199,6 +212,13 @@
         product_id: "TB-30",
         month: "2026-11-16",
         total_qty: 150,
+        status: "OPEN",
+      },
+      {
+        po_number: "PO1611-05",
+        product_id: "202-020",
+        month: "2026-11-17",
+        total_qty: 60,
         status: "OPEN",
       },
     ],
@@ -265,6 +285,13 @@
         stage_id: "CAT",
         quantity: 150,
         updated_at: "2026-11-16 02:45:00",
+      },
+      {
+        product_id: "202-020",
+        lot_number: "PO1611-05",
+        stage_id: "BARRY",
+        quantity: 60,
+        updated_at: "2026-11-17 01:00:00",
       },
     ],
     history: [
@@ -661,14 +688,21 @@
             total_ng: 0,
             qty_scrap: 0,
             qty_done: 0,
+            qty_shipped: 0,
           };
         }
         const row = lotMap[inv.lot_number];
         const stgUpper = inv.stage_id.toUpperCase();
         if (stgUpper === "THANH_PHAM" || stgUpper === "THÀNH_PHẨM") {
           row.qty_done += inv.quantity;
+        } else if (stgUpper === "DA_GIAO") {
+          row.qty_shipped += inv.quantity;
         } else if (stgUpper === "SCRAP_NG") {
           row.qty_scrap += inv.quantity;
+          row.total_ng += inv.quantity;
+        } else if (stgUpper.endsWith("_NGK")) {
+          const baseStg = stgUpper.replace(/_NGK$/, "").toLowerCase();
+          row[`ngk_${baseStg}`] = (row[`ngk_${baseStg}`] || 0) + inv.quantity;
           row.total_ng += inv.quantity;
         } else if (stgUpper.endsWith("_NG")) {
           const baseStg = stgUpper.replace(/_NG$/, "").toLowerCase();
@@ -680,7 +714,23 @@
           row[`date_${baseStg}`] = inv.updated_at;
         }
       });
-      return makeJsonRes({ matrix: Object.values(lotMap) });
+      // Lịch sử chuyển của các LOT đang hiện (giống worker), để tooltip từng ô hiện các lần nhận / chuyển đi
+      const moves = db.history
+        .filter((h) => lotMap[h.po_id])
+        .map((h) => {
+          const uObj = db.users.find((x) => x.id === h.user_id);
+          return {
+            po_id: h.po_id,
+            from_stage: String(h.from_stage || "").toUpperCase(),
+            to_stage: String(h.to_stage || "").toUpperCase(),
+            qty: h.qty,
+            type: h.type,
+            timestamp: h.timestamp,
+            by_name: uObj ? uObj.full_name : "",
+          };
+        })
+        .sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp)));
+      return makeJsonRes({ matrix: Object.values(lotMap), moves });
     }
 
     if (path === "/api/leader/pending" && method === "GET") {
@@ -708,6 +758,11 @@
             );
             if (idx !== -1 && idx < rMap.length - 1) {
               nextStage = rMap[idx + 1].stage_id;
+            } else if (
+              idx === -1 &&
+              ["XUAT_GCN", "NHAN_GCN"].includes(inv.stage_id.toUpperCase())
+            ) {
+              nextStage = "Trả về đúng lộ trình";
             }
           }
           pending.push({
@@ -735,24 +790,57 @@
       if (!invItem || invItem.quantity < qPass + qNg) {
         return makeJsonRes({ error: "Số lượng vượt quá tồn tại trạm!" }, 400);
       }
-      invItem.quantity -= qPass + qNg;
-      invItem.updated_at = nowUTCString();
+
+      // Leader chỉ được chuyển công đoạn thuộc line của mình (giống worker)
+      const meId = Number(String(authHeader).replace("Bearer mock-token-", "")) || 0;
+      const me = db.users.find((u) => u.id === meId);
+      if (me && me.role === "LEADER") {
+        const st = db.stages.find((x) => x.id.toUpperCase() === fromStg);
+        const stLine = st ? String(st.line_id).toUpperCase() : fromStg;
+        if (stLine !== String(me.line_id).toUpperCase()) {
+          return makeJsonRes({ error: "Công đoạn này không thuộc line của bạn! (Mock)" }, 403);
+        }
+      }
 
       const prod = db.products.find(
         (p) =>
           p.product_code.toUpperCase() ===
           String(invItem.product_id).toUpperCase(),
       );
+      // Gia công ngoài đi theo lộ trình: ... → XUAT_GCN → NHAN_GCN → ... (không nhảy cóc)
       let nextStg = "THANH_PHAM";
-      if (body.is_outsource) {
-        nextStg = "XUAT_GCN";
-      } else if (prod && prod.routing_map) {
-        const rMap = JSON.parse(prod.routing_map);
-        const idx = rMap.findIndex((s) => s.stage_id.toUpperCase() === fromStg);
-        if (idx !== -1 && idx < rMap.length - 1) {
-          nextStg = rMap[idx + 1].stage_id.toUpperCase();
+      const rIds = (() => {
+        try {
+          return JSON.parse(prod?.routing_map || "[]").map((x) => String(x.stage_id).toUpperCase());
+        } catch (e) {
+          return [];
         }
+      })();
+      const idx = rIds.indexOf(fromStg);
+      if (idx !== -1) {
+        if (idx < rIds.length - 1) nextStg = rIds[idx + 1];
+      } else if (["XUAT_GCN", "NHAN_GCN"].includes(fromStg)) {
+        // LOT cũ kẹt ở GCN: trả về công đoạn kế sau công đoạn gốc đã gửi đi
+        const origin = db.history.find(
+          (h) => h.po_id === lotNo && h.type === "PASS" && String(h.to_stage).toUpperCase() === "XUAT_GCN",
+        );
+        const oIdx = origin ? rIds.indexOf(String(origin.from_stage).toUpperCase()) : -1;
+        if (oIdx === -1) {
+          return makeJsonRes(
+            { error: `LOT ${lotNo} đang ở ${fromStg} nhưng không xác định được công đoạn gốc. (Mock)` },
+            400,
+          );
+        }
+        nextStg = oIdx < rIds.length - 1 ? rIds[oIdx + 1] : "THANH_PHAM";
+      } else {
+        return makeJsonRes({ error: `Công đoạn ${fromStg} không nằm trong lộ trình của mã hàng này! (Mock)` }, 400);
       }
+      if (body.is_outsource && nextStg !== "XUAT_GCN") {
+        return makeJsonRes({ error: "Mã hàng này không có công đoạn Đi GCN trong lộ trình! (Mock)" }, 400);
+      }
+
+      invItem.quantity -= qPass + qNg;
+      invItem.updated_at = nowUTCString();
 
       if (qPass > 0) {
         let dest = db.inventory.find(
@@ -813,33 +901,92 @@
       return makeJsonRes({ success: true, routed_to: nextStg });
     }
 
+    // Line Kiểm tra (line của công đoạn KIEM_TRA) giữ kho NG chung
+    const kensaLine = () => {
+      const hub = db.stages.find((x) => x.id.toUpperCase() === "KIEM_TRA");
+      return hub ? String(hub.line_id).toUpperCase() : "KENSA";
+    };
+    const meNow = () =>
+      db.users.find(
+        (x) => x.id === (Number(String(authHeader).replace("Bearer mock-token-", "")) || 0),
+      );
+
     if (path === "/api/ng/list" && method === "GET") {
-      const list = db.inventory
-        .filter(
-          (i) =>
-            i.stage_id.toUpperCase().endsWith("_NG") &&
-            i.stage_id.toUpperCase() !== "SCRAP_NG" &&
-            i.quantity > 0,
-        )
-        .map((i) => ({
-          lot_number: i.lot_number,
-          product_code: i.product_id,
-          stage_id: i.stage_id.toUpperCase().replace(/_NG$/, ""),
-          ng_qty: i.quantity,
-        }));
-      return makeJsonRes({ data: list });
+      let list = db.inventory
+        .filter((i) => {
+          const st = i.stage_id.toUpperCase();
+          return (st.endsWith("_NG") || st.endsWith("_NGK")) && st !== "SCRAP_NG" && i.quantity > 0;
+        })
+        .map((i) => {
+          const st = i.stage_id.toUpperCase();
+          const base = st.replace(/_NGK?$/, "");
+          const stg = db.stages.find((x) => x.id.toUpperCase() === base);
+          return {
+            lot_number: i.lot_number,
+            product_code: i.product_id,
+            stage_id: base,
+            line_id: stg ? String(stg.line_id).toUpperCase() : "",
+            location: st.endsWith("_NGK") ? "KHO" : "LINE",
+            ng_qty: i.quantity,
+          };
+        });
+      const me = meNow();
+      if (me && me.role === "LEADER" && String(me.line_id).toUpperCase() !== kensaLine()) {
+        list = list.filter((x) => x.location === "LINE" && x.line_id === String(me.line_id).toUpperCase());
+      }
+      return makeJsonRes({ data: list, kensa_line: kensaLine() });
+    }
+
+    if (path === "/api/ng/transfer" && method === "POST") {
+      const lotNo = body.lot_number;
+      const base = String(body.stage || "").toUpperCase().replace(/_NGK?$/, "");
+      const q = Number(body.qty) || 0;
+      const me = meNow();
+      if (me && me.role === "LEADER") {
+        const stg = db.stages.find((x) => x.id.toUpperCase() === base);
+        if (!stg || String(stg.line_id).toUpperCase() !== String(me.line_id).toUpperCase()) {
+          return makeJsonRes({ error: "Công đoạn này không thuộc line của bạn! (Mock)" }, 403);
+        }
+      }
+      const src = db.inventory.find((i) => i.lot_number === lotNo && i.stage_id.toUpperCase() === `${base}_NG`);
+      if (!src || q <= 0 || src.quantity < q) {
+        return makeJsonRes({ error: "Số NG chuyển vượt quá NG đang giữ tại line! (Mock)" }, 400);
+      }
+      src.quantity -= q;
+      let dst = db.inventory.find((i) => i.lot_number === lotNo && i.stage_id.toUpperCase() === `${base}_NGK`);
+      if (dst) dst.quantity += q;
+      else db.inventory.push({ product_id: src.product_id, lot_number: lotNo, stage_id: `${base}_NGK`, quantity: q, updated_at: nowUTCString() });
+      db.history.unshift({
+        timestamp: nowUTCString(),
+        user_id: me ? me.id : 1,
+        po_id: lotNo,
+        from_stage: `${base}_NG`,
+        to_stage: `${base}_NGK`,
+        qty: q,
+        type: "NG_TRANSFER",
+      });
+      saveDB(db);
+      return makeJsonRes({ success: true });
     }
 
     if (path === "/api/ng/resolve" && method === "POST") {
       const lotNo = body.lot_number;
+      const me = meNow();
+      if (!me || me.role !== "LEADER" || String(me.line_id).toUpperCase() !== kensaLine()) {
+        return makeJsonRes({ error: "Chỉ Leader line Kiểm tra được xử lý hàng NG! (Mock)" }, 403);
+      }
       const rawStg = String(body.current_stage || "")
         .toUpperCase()
-        .replace(/_NG$/, "");
-      const ngStg = `${rawStg}_NG`;
+        .replace(/_NGK?$/, "");
       const q = Number(body.qty) || 0;
-      const ngItem = db.inventory.find(
-        (i) => i.lot_number === lotNo && i.stage_id.toUpperCase() === ngStg,
-      );
+      const ngItem =
+        db.inventory.find(
+          (i) => i.lot_number === lotNo && i.stage_id.toUpperCase() === `${rawStg}_NGK` && i.quantity > 0,
+        ) ||
+        db.inventory.find(
+          (i) => i.lot_number === lotNo && i.stage_id.toUpperCase() === `${rawStg}_NG` && i.quantity > 0,
+        );
+      const ngStg = ngItem ? ngItem.stage_id.toUpperCase() : `${rawStg}_NG`;
       if (!ngItem || ngItem.quantity < q) {
         return makeJsonRes(
           { error: "Số lượng xử lý vượt quá số NG tại trạm!" },
@@ -904,6 +1051,83 @@
       return makeJsonRes({ success: true });
     }
 
+    // ===== Giao hàng cho khách (Leader ASSY) =====
+    if (!db.customers) db.customers = [];
+    if (!db.shipments) db.shipments = [];
+    const shipAllowed = () => {
+      const me = meNow();
+      return !me || me.role === "ADMIN" || String(me.line_id).toUpperCase() === "ASSY";
+    };
+    if (["/api/customers", "/api/finished", "/api/shipments", "/api/ship"].includes(path) && !shipAllowed()) {
+      return makeJsonRes({ error: "Bạn không có quyền thực hiện thao tác này! (Mock)" }, 403);
+    }
+    if (path === "/api/customers" && method === "GET") {
+      const list = [...db.customers].sort((a, b) => a.customer_name.localeCompare(b.customer_name, "vi"));
+      return makeJsonRes({ data: list });
+    }
+    if (path === "/api/finished" && method === "GET") {
+      const byLot = {};
+      db.inventory
+        .filter((i) => i.stage_id.toUpperCase() === "THANH_PHAM" && i.quantity > 0)
+        .forEach((i) => {
+          const ord = db.orders.find((o) => o.po_number === i.lot_number);
+          byLot[i.lot_number] = byLot[i.lot_number] || { lot_number: i.lot_number, product_code: i.product_id, qty: 0, production_date: ord ? ord.month : "" };
+          byLot[i.lot_number].qty += i.quantity;
+        });
+      const list = Object.values(byLot)
+        .sort((a, b) => a.lot_number.localeCompare(b.lot_number, "vi", { numeric: true }));
+      return makeJsonRes({ data: list });
+    }
+    if (path === "/api/shipments" && method === "GET") {
+      const list = db.shipments.slice(0, 100).map((x) => {
+        const c = db.customers.find((cc) => cc.id === x.customer_id);
+        const inv0 = db.inventory.find((i) => i.lot_number === x.lot_number);
+        return { ...x, customer_name: c ? c.customer_name : "", product_code: inv0 ? inv0.product_id : "" };
+      });
+      return makeJsonRes({ data: list });
+    }
+    if (path === "/api/ship" && method === "POST") {
+      const lotNo = String(body.lot_number || "");
+      const name = String(body.customer_name || "").trim().replace(/\s+/g, " ");
+      const q = Number(body.qty) || 0;
+      const src = db.inventory.find((i) => i.lot_number === lotNo && i.stage_id.toUpperCase() === "THANH_PHAM");
+      if (!lotNo || !name || q <= 0) return makeJsonRes({ error: "Thiếu LOT, khách hàng hoặc số lượng! (Mock)" }, 400);
+      if (!src || src.quantity < q) {
+        return makeJsonRes({ error: `Số lượng giao vượt quá hàng OK trong kho (${src ? src.quantity : 0})! (Mock)` }, 400);
+      }
+      let cust = db.customers.find((c) => c.customer_name.toUpperCase() === name.toUpperCase());
+      if (!cust) {
+        cust = { id: db.customers.length + 1, customer_name: name };
+        db.customers.push(cust);
+      }
+      src.quantity -= q;
+      let dst = db.inventory.find((i) => i.lot_number === lotNo && i.stage_id.toUpperCase() === "DA_GIAO");
+      if (dst) dst.quantity += q;
+      else db.inventory.push({ product_id: src.product_id, lot_number: lotNo, stage_id: "DA_GIAO", quantity: q, updated_at: nowUTCString() });
+      const me = meNow();
+      db.shipments.unshift({
+        id: db.shipments.length + 1,
+        lot_number: lotNo,
+        customer_id: cust.id,
+        qty: q,
+        ship_date: body.ship_date || "",
+        note: body.note || "",
+        created_at: nowUTCString(),
+      });
+      db.history.unshift({
+        timestamp: nowUTCString(),
+        user_id: me ? me.id : 1,
+        po_id: lotNo,
+        from_stage: "THANH_PHAM",
+        to_stage: "DA_GIAO",
+        qty: q,
+        type: "SHIP",
+        note: `Giao khách: ${cust.customer_name}`,
+      });
+      saveDB(db);
+      return makeJsonRes({ success: true, customer: cust.customer_name });
+    }
+
     if (path === "/api/history" && method === "GET") {
       const enriched = db.history.map((h) => {
         const uObj = db.users.find((x) => x.id === h.user_id);
@@ -929,10 +1153,7 @@
       <div>
         <strong>🧪 CHẾ ĐỘ TEST (MOCK DATA):</strong> Không ảnh hưởng dữ liệu D1 thật.
         <span style="margin-left:6px;">Chuyển nhanh tài khoản:</span>
-        <button type="button" onclick="mockQuickLogin('NPC')" style="padding:2px 7px; border-radius:4px; border:1px solid #ca8a04; background:#fff; cursor:pointer; font-weight:bold;">Admin (NPC)</button>
-        <button type="button" onclick="mockQuickLogin('LD_BARRY')" style="padding:2px 7px; border-radius:4px; border:1px solid #ca8a04; background:#fff; cursor:pointer;">Leader BARI</button>
-        <button type="button" onclick="mockQuickLogin('LD_NC')" style="padding:2px 7px; border-radius:4px; border:1px solid #ca8a04; background:#fff; cursor:pointer;">Leader NC</button>
-        <button type="button" onclick="mockQuickLogin('LD_ASSY')" style="padding:2px 7px; border-radius:4px; border:1px solid #ca8a04; background:#fff; cursor:pointer;">Leader ASSY</button>
+        <span id="mock-quick-login"></span>
       </div>
       <div style="display:flex; gap:6px;">
         <button type="button" onclick="mockResetData()" style="padding:3px 8px; border-radius:4px; border:1px solid #b45309; background:#fef3c7; color:#92400e; cursor:pointer; font-weight:600;">🔄 Khôi phục dữ liệu mẫu</button>
@@ -940,13 +1161,35 @@
       </div>
     `;
     document.body.insertBefore(banner, document.body.firstChild);
+
+    // Nút đăng nhập nhanh: tạo từ danh sách user (Admin + mọi Leader)
+    const box = banner.querySelector("#mock-quick-login");
+    let current = null;
+    try { current = JSON.parse(localStorage.getItem("ems_user") || "null"); } catch (e) {}
+    loadDB().users.forEach((u) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      const isMe = current && current.username === u.username;
+      b.textContent = u.role === "ADMIN" ? `Admin (${u.username})` : `Leader ${u.line_id === "BARRY" ? "BARI" : u.line_id}`;
+      b.title = `${u.full_name} - ${u.username} / ${u.password_hash}`;
+      b.style.cssText =
+        "padding:2px 7px; margin:1px 2px; border-radius:4px; border:1px solid #ca8a04; cursor:pointer;" +
+        (isMe ? "background:#ca8a04; color:#fff; font-weight:bold;" : "background:#fff;") +
+        (u.role === "ADMIN" ? "font-weight:bold;" : "");
+      b.addEventListener("click", () => window.mockQuickLogin(u.username));
+      box.appendChild(b);
+    });
   });
 
   window.mockQuickLogin = function (username) {
     const db = loadDB();
     const u = db.users.find((x) => x.username === username);
     if (!u) return;
-    localStorage.setItem("ems_user", JSON.stringify(u));
+    const { password_hash, ...safeUser } = u;
+    localStorage.setItem(
+      "ems_user",
+      JSON.stringify({ ...safeUser, token: "mock-token-" + u.id, must_change_password: false }),
+    );
     window.location.reload();
   };
 

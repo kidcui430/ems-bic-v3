@@ -24,8 +24,18 @@ App theo dõi WIP theo lot/công đoạn cho nhà máy. UI tiếng Việt.
 
 ## Dữ liệu cốt lõi
 - Inventory là sổ cái tồn (product, lot, stage, quantity).
-- NG nằm ở stage <STAGE>_NG. Công đoạn cuối chuyển vào THANH_PHAM.
-- Mọi thay đổi tồn phải ghi Transactions_Log.
+- NG giữ tại line: stage <STAGE>_NG (đỏ). NG đã chuyển Kho NG Kensa: <STAGE>_NGK (tím, giữ công đoạn gốc).
+  Chỉ Leader line Kiểm tra (getKensaLine) được SCRAP/REWORK; Admin chỉ xem.
+- Công đoạn cuối chuyển vào THANH_PHAM; giao khách (Leader ASSY) chuyển THANH_PHAM -> DA_GIAO
+  và ghi bảng Shipments + Customers (tên khách không phân biệt hoa/thường).
+- Gia công ngoài đi theo lộ trình, không nhảy cóc. XUAT_GCN đứng một mình = đang ở nhà gia công (kiểu 1 bước,
+  người dùng dùng chính). NHAN_GCN là tùy chọn (kiểu 2 bước), nếu có phải đứng ngay sau XUAT_GCN. Front-end: gcnState().
+- Mọi thay đổi tồn phải ghi Transactions_Log (type: PASS, NG, NG_TRANSFER, REWORK, SCRAP, SHIP, ADJUST...).
+- Chỉ có MỘT file worker: worker/worker.js (bản chuẩn để dán lên Cloudflare). Không tạo bản worker khác.
+- THƯ MỤC CHUẨN DUY NHẤT: D:\HTML-CSS\ems-bic-v3 (có git). Bản D:\App EMS-bic\ems-bic-v3-main (zip 24/11)
+  đã được gộp vào ngày 30/11 (logo-nav.png, tooltip lịch sử chuyển), không chỉnh ở đó nữa.
+- Tooltip ô bảng tiến độ dùng `moves` của /api/dashboard/matrix: ô OK = "Đã nhận" + "Đã chuyển đi" (mỗi lần 1 dòng),
+  ô NG = ghi nhận NG / chuyển Kho NG / Kensa xử lý. Cột công đoạn xếp theo lộ trình (orderColumnsByRouting).
 
 ## Chạy và kiểm tra
 - Mở index.html?mock để chạy không cần backend.
