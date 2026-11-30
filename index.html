@@ -1028,7 +1028,7 @@
           data-tab="tab-wip"
           onclick="switchTab('leader', 'tab-wip', this)"
         >
-          Số lượng tồn (<span id="leader-wip-count">0</span>)
+          LOT tồn (<span id="leader-wip-count">0</span>)
         </button>
         <button
           type="button"
@@ -1036,7 +1036,7 @@
           data-tab="tab-action"
           onclick="switchTab('leader', 'tab-action', this)"
         >
-          Thao Tác Giao
+          Bảng Giao
         </button>
         <button
           type="button"
@@ -1044,7 +1044,7 @@
           data-tab="tab-history-leader"
           onclick="switchTab('leader', 'tab-history-leader', this)"
         >
-          Lịch Sử Giao
+          Lịch Sử
         </button>
       </div>
 
@@ -1115,14 +1115,14 @@
               Xác Nhận Giao Hàng Qua Trạm
             </h3>
             <p class="admin-view-note">
-              Admin đang ở chế độ chỉ xem, không thao tác chuyển công đoạn.
+              Admin đang ở chế độ chỉ xem, không thao tác được.
             </p>
             <div class="input-group">
               <label for="action-date">Ngày thực hiện</label>
               <input type="date" id="action-date" required />
             </div>
             <div class="input-group">
-              <label for="po-select">Chọn LOT đang chờ tại trạm</label>
+              <label for="po-select">Chọn LOT chờ</label>
               <select id="po-select" onchange="onLeaderSelectPO()">
                 <option value="">-- Đang tải dữ liệu --</option>
               </select>
