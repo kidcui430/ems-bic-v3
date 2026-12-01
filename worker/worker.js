@@ -260,6 +260,9 @@ async function ensureSchema(env) {
     `CREATE INDEX IF NOT EXISTS idx_shipments_lot ON Shipments (lot_number)`,
     `CREATE INDEX IF NOT EXISTS idx_inventory_lot_stage ON Inventory (lot_number, stage_id)`,
     `CREATE INDEX IF NOT EXISTS idx_txlog_timestamp ON Transactions_Log (timestamp)`,
+    // Lịch sử theo LOT (tooltip bảng tiến độ) và lọc LOT theo ngày cấp
+    `CREATE INDEX IF NOT EXISTS idx_txlog_po_ts ON Transactions_Log (po_id, timestamp)`,
+    `CREATE INDEX IF NOT EXISTS idx_po_month ON Production_Orders (month)`,
   ];
   for (const sql of indexes) {
     try {
@@ -418,6 +421,104 @@ async function getKensaLine(env) {
     stages.find((s) => String(s.id).toUpperCase() === "KIEM_TRA") ||
     stages.find((s) => norm(s.stage_name) === "kiem tra");
   return hub ? String(hub.line_id || "").toUpperCase() : "KENSA";
+}
+
+// ====================================================
+// CHỌN LOT CHO BẢNG TIẾN ĐỘ (lọc ở server để dữ liệu không phình mãi)
+// scope=active (mặc định): LOT còn hàng đang chạy, còn NG chưa xử lý, hoặc có thay đổi trong 3 ngày.
+// scope=all: mọi LOT, kèm bộ lọc ngày cấp / Số LOT / mã hàng / trạng thái. Luôn có trần `limit`.
+// Trả về { sql, binds, limit } để ghép vào "WITH sel AS (...)" (không bind danh sách LOT: D1 giới hạn 100 tham số).
+// ====================================================
+const MATRIX_LIMIT_DEFAULT = 500;
+const MATRIX_LIMIT_MAX = 1000;
+const NG_STAGE_SQL = `((substr(UPPER(i.stage_id), -3) = '_NG' OR substr(UPPER(i.stage_id), -4) = '_NGK' OR UPPER(i.stage_id) = 'NG') AND UPPER(i.stage_id) != 'SCRAP_NG')`;
+const END_STAGE_SQL = `UPPER(i.stage_id) IN ('THANH_PHAM', 'THÀNH_PHẨM', 'DA_GIAO', 'SCRAP_NG', 'DELETED')`;
+
+function likeParam(v) {
+  return "%" + String(v).replace(/[%_\\]/g, (c) => "\\" + c) + "%";
+}
+
+function buildLotSelection(url, lineStages) {
+  const sp = url.searchParams;
+  const scope = sp.get("scope") === "all" ? "all" : "active";
+  const status = String(sp.get("status") || "").toUpperCase();
+  const from = String(sp.get("from") || "").trim();
+  const to = String(sp.get("to") || "").trim();
+  const lot = String(sp.get("lot") || "").trim().toUpperCase();
+  const code = String(sp.get("code") || "").trim().toUpperCase();
+  const q = String(sp.get("q") || "").trim().toUpperCase();
+  const limit = Math.min(
+    MATRIX_LIMIT_MAX,
+    Math.max(1, parseInt(sp.get("limit")) || MATRIX_LIMIT_DEFAULT),
+  );
+
+  const where = [];
+  const binds = [];
+  if (scope === "active") {
+    where.push(`(b.wip > 0 OR b.ng > 0 OR b.upd >= datetime('now', '-3 days'))`);
+  }
+  if (status === "WIP") where.push(`b.wip > 0`);
+  else if (status === "HAS_NG") where.push(`(b.ng + b.scrap) > 0`);
+  else if (status === "DONE") where.push(`(b.done > 0 AND b.wip = 0)`);
+  else if (status === "SHIPPED") where.push(`b.shipped > 0`);
+  if (from) {
+    where.push(`b.month >= ?`);
+    binds.push(from);
+  }
+  if (to) {
+    where.push(`b.month <= ?`);
+    binds.push(to);
+  }
+  if (lot) {
+    where.push(`UPPER(b.lot_number) LIKE ? ESCAPE '\\'`);
+    binds.push(likeParam(lot));
+  }
+  if (code) {
+    where.push(`UPPER(COALESCE(b.pcode, '')) LIKE ? ESCAPE '\\'`);
+    binds.push(likeParam(code));
+  }
+  if (q) {
+    where.push(`(UPPER(b.lot_number) LIKE ? ESCAPE '\\' OR UPPER(COALESCE(b.pcode, '')) LIKE ? ESCAPE '\\')`);
+    binds.push(likeParam(q), likeParam(q));
+  }
+  if (lineStages && lineStages.length > 0) {
+    // LOT đang có hàng / NG ở công đoạn của line, hoặc từng đi qua line (theo lịch sử)
+    const ph = lineStages.map(() => "?").join(",");
+    where.push(`(b.lot_number IN (
+        SELECT lot_number FROM Inventory
+        WHERE quantity > 0 AND REPLACE(REPLACE(UPPER(stage_id), '_NGK', ''), '_NG', '') IN (${ph}))
+      OR b.lot_number IN (
+        SELECT po_id FROM Transactions_Log
+        WHERE REPLACE(REPLACE(UPPER(from_stage), '_NGK', ''), '_NG', '') IN (${ph}) OR UPPER(to_stage) IN (${ph})))`);
+    binds.push(...lineStages, ...lineStages, ...lineStages);
+  }
+
+  const sql = `
+    SELECT b.lot_number, COUNT(*) OVER () AS total
+    FROM (
+      SELECT a.*, po.month AS month,
+        (SELECT p.product_code FROM Products p
+          WHERE CAST(p.id AS TEXT) = CAST(COALESCE(po.product_id, a.pid) AS TEXT)
+             OR UPPER(p.product_code) = UPPER(a.pid)
+          LIMIT 1) AS pcode
+      FROM (
+        SELECT i.lot_number,
+          MAX(i.product_id) AS pid,
+          SUM(CASE WHEN i.quantity > 0 AND NOT ${NG_STAGE_SQL} AND NOT ${END_STAGE_SQL} THEN i.quantity ELSE 0 END) AS wip,
+          SUM(CASE WHEN i.quantity > 0 AND ${NG_STAGE_SQL} THEN i.quantity ELSE 0 END) AS ng,
+          SUM(CASE WHEN i.quantity > 0 AND UPPER(i.stage_id) = 'SCRAP_NG' THEN i.quantity ELSE 0 END) AS scrap,
+          SUM(CASE WHEN i.quantity > 0 AND UPPER(i.stage_id) IN ('THANH_PHAM', 'THÀNH_PHẨM') THEN i.quantity ELSE 0 END) AS done,
+          SUM(CASE WHEN i.quantity > 0 AND UPPER(i.stage_id) = 'DA_GIAO' THEN i.quantity ELSE 0 END) AS shipped,
+          MAX(i.updated_at) AS upd
+        FROM Inventory i
+        GROUP BY i.lot_number
+      ) a
+      LEFT JOIN Production_Orders po ON po.po_number = a.lot_number
+    ) b
+    ${where.length ? "WHERE " + where.join(" AND ") : ""}
+    ORDER BY COALESCE(b.month, '') DESC, b.lot_number DESC
+    LIMIT ${limit}`;
+  return { sql, binds, limit };
 }
 
 export default {
@@ -826,6 +927,53 @@ export default {
         const routingErr = await validateRoutingForSave(env, routingStr);
         if (routingErr) return jsonResponse({ error: routingErr }, 400);
 
+        // Đổi mã hàng (tùy chọn): LOT/tồn/lịch sử lưu theo Products.id nên tự hiện mã mới.
+        const newCode = String(body.product_code || codeParam)
+          .trim()
+          .toUpperCase();
+        if (!newCode) {
+          return jsonResponse({ error: "Mã hàng không được để trống!" }, 400);
+        }
+        if (newCode !== codeParam) {
+          const dup = await env.DB.prepare(
+            `SELECT id FROM Products WHERE UPPER(product_code) = ? AND id != ?`,
+          )
+            .bind(newCode, existing.id)
+            .first();
+          if (dup) {
+            return jsonResponse(
+              { error: `Mã hàng "${newCode}" đã tồn tại, vui lòng chọn mã khác!` },
+              400,
+            );
+          }
+          const pid = String(existing.id);
+          try {
+            await env.DB.batch([
+              env.DB.prepare(
+                `UPDATE Products SET product_code = ?, product_name = ?, routing_map = ? WHERE id = ?`,
+              ).bind(newCode, newName, routingStr, existing.id),
+              // Dữ liệu cũ còn lưu mã hàng dạng chữ thay cho id: chuyển sang id luôn
+              env.DB.prepare(
+                `UPDATE Inventory SET product_id = ? WHERE UPPER(product_id) = ?`,
+              ).bind(pid, codeParam),
+              env.DB.prepare(
+                `UPDATE Production_Orders SET product_id = ? WHERE UPPER(CAST(product_id AS TEXT)) = ?`,
+              ).bind(existing.id, codeParam),
+              env.DB.prepare(
+                `INSERT INTO Transactions_Log (user_id, po_id, from_stage, to_stage, qty, type, note)
+                 VALUES (?, NULL, ?, ?, 0, 'RENAME', ?)`,
+              ).bind(auth.uid, codeParam, newCode, `Đổi mã hàng ${codeParam} -> ${newCode}`),
+            ]);
+          } catch (e) {
+            console.error("Đổi mã hàng thất bại:", e);
+            return jsonResponse(
+              { error: "Không đổi được mã hàng (dữ liệu LOT cũ bị trùng). Không có gì bị thay đổi." },
+              409,
+            );
+          }
+          return jsonResponse({ success: true, renamed: true, product_code: newCode });
+        }
+
         await env.DB.prepare(
           `UPDATE Products SET product_name = ?, routing_map = ? WHERE id = ?`,
         )
@@ -1208,7 +1356,29 @@ export default {
         // Lấy tồn theo từng (LOT, công đoạn) rồi xoay thành bảng bằng JS.
         // Không tạo 4 cột/công đoạn trong SQL nữa: D1 giới hạn số cột kết quả, nhiều công đoạn sẽ lỗi.
         const knownStages = new Set(stagesList);
+
+        // Chỉ lấy các LOT được chọn (mặc định: đang sản xuất), tối đa 1000
+        const lineId =
+          auth.role === "LEADER"
+            ? auth.line
+            : String(url.searchParams.get("line") || "").trim().toUpperCase();
+        const lineStages = lineId
+          ? dynamicStages
+              .filter((s) => String(s.line_id).toUpperCase() === lineId)
+              .map((s) => String(s.id).toUpperCase())
+          : [];
+        if (lineId && lineStages.length === 0) lineStages.push(lineId);
+        const sel = buildLotSelection(url, lineStages);
+        const { results: selRows } = await env.DB.prepare(sel.sql)
+          .bind(...sel.binds)
+          .all();
+        const totalLots = Number(selRows?.[0]?.total) || 0;
+        if (!selRows || selRows.length === 0) {
+          return jsonResponse({ matrix: [], moves: [], total: 0, truncated: false });
+        }
+
         const { results: invRows } = await env.DB.prepare(`
+          WITH sel AS (${sel.sql})
           SELECT
             i.lot_number,
             COALESCE(p.product_code, i.product_id) AS product_code,
@@ -1218,13 +1388,16 @@ export default {
             SUM(i.quantity) AS qty,
             MAX(i.updated_at) AS upd
           FROM Inventory i
+          JOIN sel ON sel.lot_number = i.lot_number
           LEFT JOIN Products p
             ON (CAST(p.id AS TEXT) = CAST(i.product_id AS TEXT) OR UPPER(p.product_code) = UPPER(i.product_id))
           LEFT JOIN Production_Orders po
             ON po.po_number = i.lot_number
           WHERE i.quantity > 0
           GROUP BY i.lot_number, p.product_code, po.month, po.total_qty, UPPER(i.stage_id)
-        `).all();
+        `)
+          .bind(...sel.binds)
+          .all();
 
         const lotMap = new Map();
         for (const r of invRows || []) {
@@ -1283,15 +1456,23 @@ export default {
 
         // Lịch sử chuyển của các LOT đang hiển thị (cho tooltip ô "-" và NG đã báo)
         const { results: moves } = await env.DB.prepare(`
+          WITH sel AS (${sel.sql})
           SELECT t.po_id, UPPER(t.from_stage) AS from_stage, UPPER(t.to_stage) AS to_stage,
                  t.qty, t.type, t.timestamp, COALESCE(u.full_name, u.username) AS by_name
           FROM Transactions_Log t
+          JOIN sel ON sel.lot_number = t.po_id
           LEFT JOIN Users u ON u.id = t.user_id
-          WHERE t.po_id IN (SELECT DISTINCT lot_number FROM Inventory WHERE quantity > 0)
-          ORDER BY t.timestamp ASC
-        `).all();
+          ORDER BY t.timestamp ASC, t.id ASC
+        `)
+          .bind(...sel.binds)
+          .all();
 
-        return jsonResponse({ matrix: results || [], moves: moves || [] });
+        return jsonResponse({
+          matrix: results || [],
+          moves: moves || [],
+          total: totalLots,
+          truncated: totalLots > selRows.length,
+        });
       }
 
       // ====================================================
@@ -1722,26 +1903,75 @@ export default {
       // 9. API LỊCH SỬ GIAO DỊCH (/api/history)
       // ====================================================
       if (path === "/api/history" && method === "GET") {
-        // LEADER chỉ xem giao dịch phát sinh từ các công đoạn thuộc line của mình
-        let lineFilter = "";
-        let lineBinds = [];
-        if (auth.role === "LEADER") {
+        // Lọc ở server để tìm được cả giao dịch cũ; luôn có trần số dòng (mặc định 500, tối đa 1000).
+        // from/to là ngày theo giờ VN (YYYY-MM-DD); D1 lưu timestamp giờ UTC.
+        const sp = url.searchParams;
+        const conds = [];
+        const binds = [];
+
+        // LEADER chỉ xem giao dịch phát sinh từ các công đoạn thuộc line của mình.
+        // ADMIN xem màn hình một line (chỉ xem) thì gửi ?line=... để lọc giống leader line đó.
+        const histLine =
+          auth.role === "LEADER"
+            ? auth.line
+            : String(sp.get("line") || "").trim().toUpperCase();
+        if (histLine) {
           const lineStages = (await getOrInitStages(env))
-            .filter((s) => String(s.line_id).toUpperCase() === auth.line)
+            .filter((s) => String(s.line_id).toUpperCase() === histLine)
             .map((s) => String(s.id).toUpperCase());
-          if (lineStages.length === 0) lineStages.push(auth.line);
-          lineFilter = `WHERE REPLACE(REPLACE(UPPER(t.from_stage), '_NGK', ''), '_NG', '') IN (${lineStages.map(() => "?").join(",")})`;
-          lineBinds = lineStages;
+          if (lineStages.length === 0) lineStages.push(histLine);
+          let lineCond = `REPLACE(REPLACE(UPPER(t.from_stage), '_NGK', ''), '_NG', '') IN (${lineStages.map(() => "?").join(",")})`;
+          binds.push(...lineStages);
+          if (histLine === SHIP_LINE) {
+            lineCond += ` OR t.type = 'SHIP'`;
+          }
           // Line Kensa giữ kho NG chung: thấy cả NG đổ về và các lần xử lý (trả về / hủy)
-          if (auth.line === SHIP_LINE) {
-            lineFilter += ` OR t.type = 'SHIP'`;
+          if (histLine === (await getKensaLine(env))) {
+            lineCond += ` OR t.type IN ('NG', 'NG_TRANSFER', 'REWORK', 'SCRAP')`;
           }
-          if (auth.line === (await getKensaLine(env))) {
-            lineFilter += ` OR t.type IN ('NG', 'NG_TRANSFER', 'REWORK', 'SCRAP')`;
-          }
+          conds.push(`(${lineCond})`);
         }
+
+        const from = String(sp.get("from") || "").trim();
+        const to = String(sp.get("to") || "").trim();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(from)) {
+          conds.push(`t.timestamp >= datetime(?, '-7 hours')`);
+          binds.push(from);
+        }
+        if (/^\d{4}-\d{2}-\d{2}$/.test(to)) {
+          conds.push(`t.timestamp < datetime(?, '+1 day', '-7 hours')`);
+          binds.push(to);
+        }
+        const stage = String(sp.get("stage") || "").trim().toUpperCase();
+        if (stage) {
+          conds.push(`(UPPER(t.from_stage) = ? OR UPPER(t.to_stage) = ?)`);
+          binds.push(stage, stage);
+        }
+        const type = String(sp.get("type") || "").trim().toUpperCase();
+        if (type === "PASS") conds.push(`t.type = 'PASS'`);
+        else if (type === "NG") conds.push(`t.type IN ('NG', 'NG_TRANSFER', 'REWORK', 'SCRAP')`);
+        const q = String(sp.get("q") || "").trim().toUpperCase();
+        if (q) {
+          conds.push(`(UPPER(COALESCE(t.po_id, '')) LIKE ? ESCAPE '\\'
+            OR UPPER(COALESCE(p.product_code, '')) LIKE ? ESCAPE '\\'
+            OR (t.type = 'RENAME' AND (UPPER(t.from_stage) LIKE ? ESCAPE '\\' OR UPPER(t.to_stage) LIKE ? ESCAPE '\\')))`);
+          const lk = likeParam(q);
+          binds.push(lk, lk, lk, lk);
+        }
+        // Con trỏ "Tải thêm": lấy các dòng cũ hơn dòng cuối đã có (timestamp|id)
+        const before = String(sp.get("before") || "");
+        const sepIdx = before.lastIndexOf("|");
+        if (sepIdx > 0) {
+          const bTs = before.slice(0, sepIdx);
+          const bId = parseInt(before.slice(sepIdx + 1)) || 0;
+          conds.push(`(t.timestamp < ? OR (t.timestamp = ? AND t.id < ?))`);
+          binds.push(bTs, bTs, bId);
+        }
+        const limit = Math.min(1000, Math.max(1, parseInt(sp.get("limit")) || 500));
+
         const { results } = await env.DB.prepare(`
           SELECT
+            t.id,
             t.timestamp,
             u.full_name,
             u.username,
@@ -1752,24 +1982,31 @@ export default {
             t.to_stage,
             t.note,
             COALESCE(
-              (SELECT p.product_code
+              p.product_code,
+              CASE WHEN t.type = 'RENAME' THEN t.to_stage END,
+              (SELECT p2.product_code
                FROM Inventory i
-               LEFT JOIN Products p
-                 ON (CAST(p.id AS TEXT) = CAST(i.product_id AS TEXT) OR UPPER(p.product_code) = UPPER(i.product_id))
+               JOIN Products p2
+                 ON (CAST(p2.id AS TEXT) = CAST(i.product_id AS TEXT) OR UPPER(p2.product_code) = UPPER(i.product_id))
                WHERE i.lot_number = t.po_id
                LIMIT 1),
               'UNKNOWN'
             ) AS product_code
           FROM Transactions_Log t
           LEFT JOIN Users u ON t.user_id = u.id
-          ${lineFilter}
-          ORDER BY t.timestamp DESC
-          LIMIT 500
+          -- CAST: po_id khai báo INTEGER, không ép kiểu thì SQLite bỏ qua index của po_number (rất chậm)
+          LEFT JOIN Production_Orders po ON po.po_number = CAST(t.po_id AS TEXT)
+          LEFT JOIN Products p ON p.id = po.product_id
+          ${conds.length ? "WHERE " + conds.join(" AND ") : ""}
+          ORDER BY t.timestamp DESC, t.id DESC
+          LIMIT ${limit + 1}
         `)
-          .bind(...lineBinds)
+          .bind(...binds)
           .all();
 
-        return jsonResponse({ data: results || [] });
+        const rows = results || [];
+        const hasMore = rows.length > limit;
+        return jsonResponse({ data: hasMore ? rows.slice(0, limit) : rows, has_more: hasMore });
       }
 
       return jsonResponse({ error: "Endpoint not found" }, 404);

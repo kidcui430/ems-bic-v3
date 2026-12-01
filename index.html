@@ -536,7 +536,11 @@
               qua 👁 Xem màn hình Line.
             </div>
             <div class="master-grid">
-              <div class="card form-card hidden" id="ng-form-card" style="flex: 1; min-width: 340px">
+              <div
+                class="card form-card hidden"
+                id="ng-form-card"
+                style="flex: 1; min-width: 340px"
+              >
                 <h2 style="margin-bottom: 10px; color: var(--maroon)">
                   Xử Lý Hàng Lỗi (NG)
                 </h2>
@@ -805,8 +809,13 @@
                     class="search-input"
                     onchange="filterMatrix()"
                   >
-                    <option value="ALL">-- Tất cả trạng thái --</option>
-                    <option value="WIP">Đang sản xuất (Còn WIP)</option>
+                    <option value="ACTIVE" selected>
+                      Đang SX + vừa xong 3 ngày (mặc định)
+                    </option>
+                    <option value="ALL">
+                      Tất cả LOT (tối đa 1000 mới nhất)
+                    </option>
+                    <option value="WIP">Còn hàng đang chạy (WIP)</option>
                     <option value="HAS_NG">
                       Có phát sinh hàng NG (&gt; 0)
                     </option>
@@ -971,10 +980,7 @@
               "
             ></div>
 
-            <div
-              class="card sticky-wrap"
-              style="padding: 0"
-            >
+            <div class="card sticky-wrap" style="padding: 0">
               <table class="matrix-table" id="history-export-table">
                 <thead>
                   <tr>
@@ -1078,7 +1084,7 @@
           data-tab="tab-ship"
           onclick="switchTab('leader', 'tab-ship', this)"
         >
-          Giao Khách
+          Bảng Xuất hàng
         </button>
         <button
           type="button"
@@ -1162,16 +1168,30 @@
         <div id="tab-action" class="tab-content hidden" style="order: 3">
           <div class="card form-card">
             <h3 style="color: var(--navy); margin-bottom: 14px">
-              Xác Nhận Giao Hàng Qua Trạm
+              Xác Nhận Chuyển Công Đoạn.
             </h3>
             <p class="admin-view-note">
               Admin đang ở chế độ chỉ xem, không thao tác được.
             </p>
-            <div class="move-mode-toggle" role="group" aria-label="Chế độ thao tác">
-              <button type="button" id="mode-pass" class="mode-btn active" onclick="setMoveMode('PASS')">
+            <div
+              class="move-mode-toggle"
+              role="group"
+              aria-label="Chế độ thao tác"
+            >
+              <button
+                type="button"
+                id="mode-pass"
+                class="mode-btn active"
+                onclick="setMoveMode('PASS')"
+              >
                 ✅ Giao PASS
               </button>
-              <button type="button" id="mode-ng" class="mode-btn mode-btn-ng" onclick="setMoveMode('NG')">
+              <button
+                type="button"
+                id="mode-ng"
+                class="mode-btn mode-btn-ng"
+                onclick="setMoveMode('NG')"
+              >
                 ⚠ Ghi nhận NG
               </button>
             </div>
@@ -1243,7 +1263,11 @@
             >
               Xác Nhận Chuyển Công Đoạn
             </button>
-            <div id="leader-ng-line-box" class="hidden" style="margin-top: 16px">
+            <div
+              id="leader-ng-line-box"
+              class="hidden"
+              style="margin-top: 16px"
+            >
               <h4 class="ng-section-title">NG đang giữ tại line</h4>
               <p class="muted-small" style="margin: 0 0 8px">
                 NG nằm đỏ tại line cho tới khi bấm chuyển sang Kho NG Kensa.
@@ -1270,7 +1294,11 @@
             autocomplete="off"
             style="text-transform: uppercase; margin-bottom: 10px"
           />
-          <div id="leader-report-container" class="card sticky-wrap" style="padding: 0">
+          <div
+            id="leader-report-container"
+            class="card sticky-wrap"
+            style="padding: 0"
+          >
             <p style="padding: 14px; text-align: center">Đang tải...</p>
           </div>
         </div>
@@ -1279,7 +1307,9 @@
         <div id="tab-kho-ng" class="tab-content hidden" style="order: 6">
           <div class="leader-report-head">
             <h3 style="color: var(--maroon); margin: 0">Kho NG Kensa</h3>
-            <span class="muted-small">Hủy (SCRAP) hoặc trả về làm lại (REWORK)</span>
+            <span class="muted-small"
+              >Hủy (SCRAP) hoặc trả về làm lại (REWORK)</span
+            >
           </div>
           <div id="kho-ng-list" class="card" style="padding: 10px">
             <p class="muted-small" style="padding: 10px">Đang tải...</p>
@@ -1290,7 +1320,7 @@
         <div id="tab-ship" class="tab-content hidden" style="order: 7">
           <div class="card form-card">
             <h3 style="color: var(--navy); margin-bottom: 12px">
-              Giao Hàng Cho Khách (Kho OK: <span id="ship-count">0</span> LOT)
+              HÀNG XUẤT (Kho OK: <span id="ship-count">0</span> LOT)
             </h3>
             <p class="admin-view-note">
               Admin đang ở chế độ chỉ xem, không thao tác được.
@@ -1314,14 +1344,33 @@
                   aria-expanded="false"
                   aria-controls="ship-customer-list"
                 />
-                <button type="button" class="combo-btn" id="ship-customer-btn" tabindex="-1" aria-label="Mở danh sách khách hàng">▾</button>
-                <ul id="ship-customer-list" class="combo-list hidden" role="listbox"></ul>
+                <button
+                  type="button"
+                  class="combo-btn"
+                  id="ship-customer-btn"
+                  tabindex="-1"
+                  aria-label="Mở danh sách khách hàng"
+                >
+                  ▾
+                </button>
+                <ul
+                  id="ship-customer-list"
+                  class="combo-list hidden"
+                  role="listbox"
+                ></ul>
               </div>
             </div>
             <div style="display: flex; gap: 10px; flex-wrap: wrap">
               <div class="input-group" style="flex: 1 1 120px">
                 <label for="ship-qty">Số lượng giao</label>
-                <input type="number" id="ship-qty" class="qty-input" min="1" inputmode="numeric" onfocus="this.select()" />
+                <input
+                  type="number"
+                  id="ship-qty"
+                  class="qty-input"
+                  min="1"
+                  inputmode="numeric"
+                  onfocus="this.select()"
+                />
               </div>
               <div class="input-group" style="flex: 1 1 150px">
                 <label for="ship-date">Ngày giao</label>
@@ -1332,8 +1381,13 @@
               <label for="ship-note">Ghi chú (số phiếu, PO khách...)</label>
               <input type="text" id="ship-note" maxlength="300" />
             </div>
-            <button type="button" id="btn-ship" class="btn btn-primary w-100" onclick="submitShipment()">
-              🚚 Xác Nhận Giao Khách
+            <button
+              type="button"
+              id="btn-ship"
+              class="btn btn-primary w-100"
+              onclick="submitShipment()"
+            >
+              🚚 Xác Nhận Xuất.
             </button>
           </div>
           <h4 class="ng-section-title">Lịch sử giao gần đây</h4>
@@ -1349,7 +1403,7 @@
           style="order: 4"
         >
           <h3 style="color: var(--navy); margin-bottom: 12px">
-            Lịch Sử Giao Nhận Của Trạm
+            Lịch Sử Giao Nhận Của LIne
           </h3>
 
           <div
@@ -1385,7 +1439,7 @@
               style="flex: 1"
               onchange="filterHistoryLog('leader')"
             >
-              <option value="">-- Mọi trạm --</option>
+              <option value="">-- Tất cả --</option>
             </select>
             <div style="flex: 1.5; min-width: 0">
               <input
@@ -1402,10 +1456,7 @@
             </div>
           </div>
 
-          <div
-            class="card sticky-wrap"
-            style="padding: 0"
-          >
+          <div class="card sticky-wrap" style="padding: 0">
             <table class="matrix-table" style="min-width: 580px">
               <thead>
                 <tr>

@@ -576,14 +576,40 @@
       const existing = db.products.find(
         (p) => p.product_code.toUpperCase() === code,
       );
-      if (existing) {
-        existing.product_name = body.product_name;
-        existing.routing_map =
-          typeof body.routing_map === "string"
-            ? body.routing_map
-            : JSON.stringify(body.routing_map || []);
-        saveDB(db);
+      if (!existing) {
+        return makeJsonRes({ error: `Không tìm thấy mã hàng ${code} để sửa!` }, 404);
       }
+      // Đổi mã hàng: mock lưu mã dạng chữ trong tồn/LOT nên đổi theo luôn
+      const newCode = String(body.product_code || code).trim().toUpperCase();
+      if (newCode !== code) {
+        if (db.products.some((p) => p !== existing && p.product_code.toUpperCase() === newCode)) {
+          return makeJsonRes({ error: `Mã hàng "${newCode}" đã tồn tại, vui lòng chọn mã khác!` }, 400);
+        }
+        existing.product_code = newCode;
+        db.inventory.forEach((i) => {
+          if (String(i.product_id).toUpperCase() === code) i.product_id = newCode;
+        });
+        db.orders.forEach((o) => {
+          if (String(o.product_id).toUpperCase() === code) o.product_id = newCode;
+        });
+        db.history.unshift({
+          id: Date.now(),
+          timestamp: nowUTCString(),
+          user_id: Number(String(authHeader).replace("Bearer mock-token-", "")) || 1,
+          po_id: null,
+          from_stage: code,
+          to_stage: newCode,
+          qty: 0,
+          type: "RENAME",
+          note: `Đổi mã hàng ${code} -> ${newCode}`,
+        });
+      }
+      existing.product_name = body.product_name;
+      existing.routing_map =
+        typeof body.routing_map === "string"
+          ? body.routing_map
+          : JSON.stringify(body.routing_map || []);
+      saveDB(db);
       return makeJsonRes({ success: true });
     }
     if (path.startsWith("/api/products/") && method === "DELETE") {
@@ -714,6 +740,65 @@
           row[`date_${baseStg}`] = inv.updated_at;
         }
       });
+      // Chọn LOT giống worker (buildLotSelection): mặc định LOT đang SX / còn NG / đổi trong 3 ngày, có trần limit
+      {
+        const sp = u.searchParams;
+        const scope = sp.get("scope") === "all" ? "all" : "active";
+        const status = String(sp.get("status") || "").toUpperCase();
+        const from = sp.get("from") || "";
+        const to = sp.get("to") || "";
+        const lotQ = String(sp.get("lot") || "").toUpperCase();
+        const codeQ = String(sp.get("code") || "").toUpperCase();
+        const q = String(sp.get("q") || "").toUpperCase();
+        const limit = Math.min(1000, Math.max(1, parseInt(sp.get("limit")) || 500));
+        const meId = Number(String(authHeader).replace("Bearer mock-token-", "")) || 0;
+        const me = db.users.find((x) => x.id === meId);
+        const lineId = me && me.role === "LEADER"
+          ? String(me.line_id).toUpperCase()
+          : String(sp.get("line") || "").toUpperCase();
+        const lineStages = lineId
+          ? db.stages.filter((s) => String(s.line_id).toUpperCase() === lineId).map((s) => s.id.toUpperCase())
+          : [];
+        const baseStg = (s) => String(s || "").toUpperCase().replace(/_NGK?$/, "");
+        const recent = new Date(Date.now() - 3 * 86400000).toISOString().replace("T", " ").slice(0, 19);
+        const sum = (row, prefix) =>
+          Object.keys(row).filter((k) => k.startsWith(prefix)).reduce((a, k) => a + (Number(row[k]) || 0), 0);
+        let picked = Object.values(lotMap).filter((row) => {
+          const wip = sum(row, "qty_") - row.qty_done - row.qty_shipped - row.qty_scrap;
+          const ngOpen = sum(row, "ng_") + sum(row, "ngk_");
+          const upd = db.inventory
+            .filter((i) => i.lot_number === row.lot_number)
+            .reduce((m, i) => (String(i.updated_at) > m ? String(i.updated_at) : m), "");
+          if (scope === "active" && !(wip > 0 || ngOpen > 0 || upd >= recent)) return false;
+          if (status === "WIP" && !(wip > 0)) return false;
+          if (status === "HAS_NG" && !(row.total_ng > 0)) return false;
+          if (status === "DONE" && !(row.qty_done > 0 && wip === 0)) return false;
+          if (status === "SHIPPED" && !(row.qty_shipped > 0)) return false;
+          if (from && !(row.production_date >= from)) return false;
+          if (to && !(row.production_date <= to)) return false;
+          const lotUp = String(row.lot_number).toUpperCase();
+          const codeUp = String(row.product_code).toUpperCase();
+          if (lotQ && !lotUp.includes(lotQ)) return false;
+          if (codeQ && !codeUp.includes(codeQ)) return false;
+          if (q && !lotUp.includes(q) && !codeUp.includes(q)) return false;
+          if (lineStages.length) {
+            const inLine =
+              db.inventory.some((i) => i.lot_number === row.lot_number && i.quantity > 0 && lineStages.includes(baseStg(i.stage_id))) ||
+              db.history.some((h) => h.po_id === row.lot_number &&
+                (lineStages.includes(baseStg(h.from_stage)) || lineStages.includes(String(h.to_stage || "").toUpperCase())));
+            if (!inLine) return false;
+          }
+          return true;
+        });
+        picked.sort((a, b) =>
+          String(b.production_date || "").localeCompare(String(a.production_date || "")) ||
+          String(b.lot_number).localeCompare(String(a.lot_number)));
+        var mockTotal = picked.length;
+        const keep = new Set(picked.slice(0, limit).map((r) => r.lot_number));
+        Object.keys(lotMap).forEach((k) => {
+          if (!keep.has(k)) delete lotMap[k];
+        });
+      }
       // Lịch sử chuyển của các LOT đang hiện (giống worker), để tooltip từng ô hiện các lần nhận / chuyển đi
       const moves = db.history
         .filter((h) => lotMap[h.po_id])
@@ -730,7 +815,7 @@
           };
         })
         .sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp)));
-      return makeJsonRes({ matrix: Object.values(lotMap), moves });
+      return makeJsonRes({ matrix: Object.values(lotMap), moves, total: mockTotal, truncated: mockTotal > Object.keys(lotMap).length });
     }
 
     if (path === "/api/leader/pending" && method === "GET") {
@@ -1129,17 +1214,65 @@
     }
 
     if (path === "/api/history" && method === "GET") {
-      const enriched = db.history.map((h) => {
-        const uObj = db.users.find((x) => x.id === h.user_id);
-        const ord = db.orders.find((o) => o.po_number === h.po_id);
-        return {
-          ...h,
-          username: uObj ? uObj.username : "ADMIN",
-          full_name: uObj ? uObj.full_name : "Quản trị viên",
-          product_code: ord ? ord.product_id : "ASW-40",
-        };
-      });
-      return makeJsonRes({ data: enriched });
+      // Lọc giống worker: ngày theo giờ VN, công đoạn, loại, từ khóa, line, con trỏ "Tải thêm", trần limit
+      const sp = u.searchParams;
+      const meId = Number(String(authHeader).replace("Bearer mock-token-", "")) || 0;
+      const me = db.users.find((x) => x.id === meId);
+      const histLine = me && me.role === "LEADER"
+        ? String(me.line_id).toUpperCase()
+        : String(sp.get("line") || "").toUpperCase();
+      const lineStages = histLine
+        ? db.stages.filter((s) => String(s.line_id).toUpperCase() === histLine).map((s) => s.id.toUpperCase())
+        : [];
+      const hubLine = (db.stages.find((x) => x.id.toUpperCase() === "KIEM_TRA") || {}).line_id || "KENSA";
+      const vnDate = (ts) =>
+        new Date(new Date(String(ts).replace(" ", "T") + "Z").getTime() + 7 * 3600000).toISOString().slice(0, 10);
+      const from = sp.get("from") || "";
+      const to = sp.get("to") || "";
+      const stage = String(sp.get("stage") || "").toUpperCase();
+      const type = String(sp.get("type") || "").toUpperCase();
+      const q = String(sp.get("q") || "").toUpperCase();
+      const limit = Math.min(1000, Math.max(1, parseInt(sp.get("limit")) || 500));
+      const before = sp.get("before") || "";
+      const cut = before.lastIndexOf("|");
+      const bTs = cut > 0 ? before.slice(0, cut) : "";
+      const bId = cut > 0 ? Number(before.slice(cut + 1)) || 0 : 0;
+
+      const enriched = db.history
+        .map((h, idx) => {
+          const uObj = db.users.find((x) => x.id === h.user_id);
+          const ord = db.orders.find((o) => o.po_number === h.po_id);
+          return {
+            ...h,
+            id: h.id || db.history.length - idx,
+            username: uObj ? uObj.username : "ADMIN",
+            full_name: uObj ? uObj.full_name : "Quản trị viên",
+            product_code: h.type === "RENAME" ? h.to_stage : ord ? ord.product_id : "ASW-40",
+          };
+        })
+        .filter((h) => {
+          if (lineStages.length) {
+            const base = String(h.from_stage || "").toUpperCase().replace(/_NGK?$/, "");
+            const ok =
+              lineStages.includes(base) ||
+              (histLine === "ASSY" && h.type === "SHIP") ||
+              (histLine === String(hubLine).toUpperCase() && ["NG", "NG_TRANSFER", "REWORK", "SCRAP"].includes(h.type));
+            if (!ok) return false;
+          }
+          if (from && vnDate(h.timestamp) < from) return false;
+          if (to && vnDate(h.timestamp) > to) return false;
+          if (stage && String(h.from_stage).toUpperCase() !== stage && String(h.to_stage).toUpperCase() !== stage) return false;
+          if (type === "PASS" && h.type !== "PASS") return false;
+          if (type === "NG" && !["NG", "NG_TRANSFER", "REWORK", "SCRAP"].includes(h.type)) return false;
+          if (q) {
+            const hay = [h.po_id, h.product_code, h.type === "RENAME" ? h.from_stage : ""].map((x) => String(x || "").toUpperCase());
+            if (!hay.some((x) => x.includes(q))) return false;
+          }
+          if (bTs && !(h.timestamp < bTs || (h.timestamp === bTs && h.id < bId))) return false;
+          return true;
+        })
+        .sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp)) || b.id - a.id);
+      return makeJsonRes({ data: enriched.slice(0, limit), has_more: enriched.length > limit });
     }
 
     return originalFetch(input, init);
