@@ -411,6 +411,48 @@
     return out;
   }
 
+  // Đổi Số LOT giống worker: kiểm tra rồi đổi orders, inventory, history, shipments. Trả lỗi hoặc null.
+  function mockRenameLots(db, pairs, uid) {
+    if (pairs.length === 0) return "Không có LOT nào để đổi!";
+    const seen = new Set();
+    for (const p of pairs) {
+      if (!p.new || p.new.length > 60 || !/^[A-Z0-9][A-Z0-9._-]*$/.test(p.new))
+        return `Số LOT mới "${p.new}" không hợp lệ (chỉ dùng chữ, số, dấu - _ .)`;
+      if (seen.has(p.new)) return `Số LOT mới bị trùng nhau: ${p.new}`;
+      seen.add(p.new);
+    }
+    const dup = [...seen].filter(
+      (n) =>
+        db.orders.some((o) => String(o.po_number).toUpperCase() === n) ||
+        db.inventory.some((i) => i.lot_number === n),
+    );
+    if (dup.length) return `Số LOT mới đã tồn tại: ${dup.slice(0, 3).join(", ")}`;
+    if (!db.shipments) db.shipments = [];
+    pairs.forEach((p) => {
+      db.orders.forEach((o) => { if (o.po_number === p.old) o.po_number = p.new; });
+      db.inventory.forEach((i) => { if (i.lot_number === p.old) i.lot_number = p.new; });
+      db.history.forEach((h) => { if (h.po_id === p.old) h.po_id = p.new; });
+      db.shipments.forEach((s) => { if (s.lot_number === p.old) s.lot_number = p.new; });
+      db.history.unshift({
+        id: Date.now() + Math.random(),
+        timestamp: nowUTCString(),
+        user_id: uid,
+        po_id: p.new,
+        from_stage: p.old,
+        to_stage: p.new,
+        qty: 0,
+        type: "RENAME_LOT",
+        note: `Đổi Số LOT ${p.old} -> ${p.new}`,
+      });
+    });
+    return null;
+  }
+
+  // Phiên bản dữ liệu giống worker: đổi khi có giao dịch / tồn / LOT mới (mọi thao tác đều ghi lịch sử)
+  function mockDataVersion(db) {
+    return `${db.history.length}.${db.inventory.length}.${db.orders.length}`;
+  }
+
   function saveDB(db) {
     localStorage.setItem(MOCK_STORAGE_KEY, JSON.stringify(db));
   }
@@ -667,15 +709,37 @@
       return makeJsonRes({ lots: prefixUp ? mockLotsByPrefix(db, prefixUp) : [] });
     }
 
+    const mockUid = () => Number(String(authHeader).replace("Bearer mock-token-", "")) || 1;
+
+    if (path === "/api/po/rename-prefix" && method === "POST") {
+      const oldP = String(body.old_prefix || "").trim().toUpperCase();
+      const newP = String(body.new_prefix || "").trim().toUpperCase();
+      if (!oldP || !newP) return makeJsonRes({ error: "Thiếu đầu số cũ hoặc đầu số mới!" }, 400);
+      if (oldP === newP) return makeJsonRes({ error: "Đầu số mới giống đầu số cũ!" }, 400);
+      const olds = mockLotsByPrefix(db, oldP).map((x) => x.po_number);
+      if (!olds.length) return makeJsonRes({ error: `Không có LOT nào bắt đầu bằng ${oldP}!` }, 404);
+      const pairs = olds.map((o) => ({ old: o, new: newP + o.slice(oldP.length).toUpperCase() }));
+      const err = mockRenameLots(db, pairs, mockUid());
+      if (err) return makeJsonRes({ error: err }, 400);
+      saveDB(db);
+      return makeJsonRes({ success: true, count: pairs.length, lots: pairs });
+    }
+
     if (path.startsWith("/api/po/") && (method === "PUT" || method === "DELETE")) {
       const lot = decodeURIComponent(path.replace("/api/po/", "")).toUpperCase();
       const ord = db.orders.find((o) => o.po_number.toUpperCase() === lot);
       if (!ord) return makeJsonRes({ error: `Không tìm thấy LOT ${lot}!` }, 404);
+      const newLot = method === "PUT" ? String(body.new_po_number || "").trim().toUpperCase() : "";
+      const renamePairs =
+        newLot && newLot !== ord.po_number.toUpperCase() ? [{ old: ord.po_number, new: newLot }] : [];
       const invRows = db.inventory.filter(
         (i) => i.lot_number.toUpperCase() === lot && i.quantity > 0,
       );
       const moved = db.history.some(
-        (h) => String(h.po_id || "").toUpperCase() === lot && h.type !== "ADJUST",
+        (h) =>
+          String(h.po_id || "").toUpperCase() === lot &&
+          h.type !== "ADJUST" &&
+          h.type !== "RENAME_LOT",
       );
       const untouched =
         invRows.length === 1 &&
@@ -689,18 +753,26 @@
         saveDB(db);
         return makeJsonRes({ success: true });
       }
-      if (body.production_date) ord.month = body.production_date;
       const newQty = parseInt(body.total_qty);
-      if (Number.isInteger(newQty) && newQty !== Number(ord.total_qty)) {
-        if (!untouched) return makeJsonRes({ error: `LOT ${lot} đã chuyển công đoạn, không thể đổi Tổng SL!` }, 400);
+      const qtyChange = Number.isInteger(newQty) && newQty !== Number(ord.total_qty);
+      if (qtyChange && !untouched)
+        return makeJsonRes({ error: `LOT ${lot} đã chuyển công đoạn, không thể đổi Tổng SL!` }, 400);
+      if (renamePairs.length) {
+        const err = mockRenameLots(db, renamePairs, mockUid());
+        if (err) return makeJsonRes({ error: err }, 400);
+      }
+      if (body.production_date) ord.month = body.production_date;
+      if (qtyChange) {
         invRows[0].quantity = newQty;
         ord.total_qty = newQty;
       }
       saveDB(db);
-      return makeJsonRes({ success: true });
+      return makeJsonRes({ success: true, po_number: ord.po_number });
     }
 
     if (path === "/api/dashboard/matrix" && method === "GET") {
+      const mockV = mockDataVersion(db);
+      if (u.searchParams.get("v") === mockV) return makeJsonRes({ unchanged: true, v: mockV });
       const lotMap = {};
       db.inventory.forEach((inv) => {
         if (inv.quantity <= 0) return;
@@ -815,10 +887,12 @@
           };
         })
         .sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp)));
-      return makeJsonRes({ matrix: Object.values(lotMap), moves, total: mockTotal, truncated: mockTotal > Object.keys(lotMap).length });
+      return makeJsonRes({ matrix: Object.values(lotMap), moves, total: mockTotal, truncated: mockTotal > Object.keys(lotMap).length, v: mockV });
     }
 
     if (path === "/api/leader/pending" && method === "GET") {
+      const mockV = mockDataVersion(db);
+      if (u.searchParams.get("v") === mockV) return makeJsonRes({ unchanged: true, v: mockV });
       const lineId = (u.searchParams.get("line_id") || "").toUpperCase();
       const myStageIds = db.stages
         .filter((s) => s.line_id.toUpperCase() === lineId)
@@ -861,7 +935,55 @@
           });
         }
       });
-      return makeJsonRes({ data: pending });
+      return makeJsonRes({ data: pending, v: mockV });
+    }
+
+    // Hoàn tác 1 lần chuyển PASS (Admin). id lịch sử mock = h.id hoặc số thứ tự tính từ dòng cũ nhất.
+    if (path === "/api/move/undo" && method === "POST") {
+      const meU = db.users.find((u) => u.id === (Number(String(authHeader).replace("Bearer mock-token-", "")) || 0));
+      if (meU && meU.role !== "ADMIN") return makeJsonRes({ error: "Bạn không có quyền thực hiện thao tác này!" }, 403);
+      const logId = Number(body.log_id) || 0;
+      const n = db.history.length;
+      const log = db.history.find((h, idx) => Number(h.id || n - idx) === logId);
+      if (!log) return makeJsonRes({ error: "Không tìm thấy giao dịch!" }, 404);
+      if (log.type !== "PASS") return makeJsonRes({ error: "Chỉ hoàn tác được lần chuyển Đạt (PASS)!" }, 400);
+      const tag = `Hoàn tác #${logId}:`;
+      const moved = Number(log.qty) || 0;
+      const undone = db.history
+        .filter((h) => h.type === "UNDO" && String(h.note || "").startsWith(tag))
+        .reduce((s, h) => s + (Number(h.qty) || 0), 0);
+      const remain = moved - undone;
+      if (remain <= 0) return makeJsonRes({ error: "Lần chuyển này đã được hoàn tác hết!" }, 400);
+      const q = body.qty === undefined || body.qty === null || body.qty === "" ? remain : Number(body.qty);
+      if (!Number.isInteger(q) || q < 1 || q > remain)
+        return makeJsonRes({ error: `Số lượng trả về phải từ 1 đến ${remain}!` }, 400);
+      const backTo = String(log.from_stage).toUpperCase();
+      const takeFrom = String(log.to_stage).toUpperCase();
+      const src = db.inventory.find((i) => i.lot_number === log.po_id && i.stage_id.toUpperCase() === takeFrom);
+      const have = src ? src.quantity : 0;
+      if (have < q)
+        return makeJsonRes({ error: `${takeFrom} chỉ còn ${have}/${q} của LOT ${log.po_id}: hàng đã chuyển tiếp. Hãy hoàn tác lần chuyển sau trước.` }, 400);
+      src.quantity -= q;
+      src.updated_at = nowUTCString();
+      const dst = db.inventory.find((i) => i.lot_number === log.po_id && i.stage_id.toUpperCase() === backTo);
+      if (dst) {
+        dst.quantity += q;
+        dst.updated_at = nowUTCString();
+      } else {
+        db.inventory.push({ product_id: src.product_id, lot_number: log.po_id, stage_id: backTo, quantity: q, updated_at: nowUTCString() });
+      }
+      db.history.unshift({
+        timestamp: nowUTCString(),
+        user_id: meU ? meU.id : 1,
+        po_id: log.po_id,
+        from_stage: takeFrom,
+        to_stage: backTo,
+        qty: q,
+        type: "UNDO",
+        note: `${tag} trả ${q}/${moved} từ ${takeFrom} về ${backTo}`,
+      });
+      saveDB(db);
+      return makeJsonRes({ success: true, lot_number: log.po_id, back_to: backTo, qty: q, remain: remain - q });
     }
 
     if (path === "/api/move" && method === "POST") {
@@ -869,6 +991,18 @@
       const fromStg = String(body.from_stage || "").toUpperCase();
       const qPass = Number(body.qty_pass) || 0;
       const qNg = Number(body.qty_ng) || 0;
+      // Chặn bấm 2 lần: cùng LOT, cùng công đoạn, cùng số lượng trong 15 giây (giống worker)
+      const nowMs = Date.now();
+      const dupMove = db.history.find(
+        (h) =>
+          h.po_id === lotNo &&
+          String(h.from_stage).toUpperCase() === fromStg &&
+          h.type === (qPass > 0 ? "PASS" : "NG") &&
+          Number(h.qty) === (qPass > 0 ? qPass : qNg) &&
+          nowMs - new Date(String(h.timestamp).replace(" ", "T") + "Z").getTime() < 15000,
+      );
+      if (dupMove)
+        return makeJsonRes({ error: "LOT này vừa được chuyển với cùng số lượng. Kiểm tra lại bảng, nếu đúng là chuyển thêm thì đợi vài giây rồi bấm lại." }, 409);
       const invItem = db.inventory.find(
         (i) => i.lot_number === lotNo && i.stage_id.toUpperCase() === fromStg,
       );
@@ -997,6 +1131,8 @@
       );
 
     if (path === "/api/ng/list" && method === "GET") {
+      const mockV = mockDataVersion(db);
+      if (u.searchParams.get("v") === mockV) return makeJsonRes({ unchanged: true, v: mockV });
       let list = db.inventory
         .filter((i) => {
           const st = i.stage_id.toUpperCase();
@@ -1019,7 +1155,7 @@
       if (me && me.role === "LEADER" && String(me.line_id).toUpperCase() !== kensaLine()) {
         list = list.filter((x) => x.location === "LINE" && x.line_id === String(me.line_id).toUpperCase());
       }
-      return makeJsonRes({ data: list, kensa_line: kensaLine() });
+      return makeJsonRes({ data: list, kensa_line: kensaLine(), v: mockV });
     }
 
     if (path === "/api/ng/transfer" && method === "POST") {
@@ -1265,7 +1401,7 @@
           if (type === "PASS" && h.type !== "PASS") return false;
           if (type === "NG" && !["NG", "NG_TRANSFER", "REWORK", "SCRAP"].includes(h.type)) return false;
           if (q) {
-            const hay = [h.po_id, h.product_code, h.type === "RENAME" ? h.from_stage : ""].map((x) => String(x || "").toUpperCase());
+            const hay = [h.po_id, h.product_code, h.type === "RENAME" || h.type === "RENAME_LOT" ? h.from_stage : ""].map((x) => String(x || "").toUpperCase());
             if (!hay.some((x) => x.includes(q))) return false;
           }
           if (bTs && !(h.timestamp < bTs || (h.timestamp === bTs && h.id < bId))) return false;

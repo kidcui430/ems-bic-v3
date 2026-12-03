@@ -994,6 +994,10 @@ select:focus,
     z-index: 3;
     background: #edf2f7;
   }
+  /* Chữ nhỏ trên điện thoại: cột LOT hẹp hơn, cột Mã hàng dính theo */
+  #matrix-table-container {
+    --lot-w: 112px;
+  }
 }
 
 /* ===== Điện thoại: menu ngăn kéo, KPI thu gọn, bảng chiếm tối đa ===== */
@@ -1421,6 +1425,27 @@ select:focus,
   z-index: 3;
   background: #edf2f7;
 }
+/* Cột Mã hàng dính ngay sau cột Số LOT (cột LOT cố định rộng để biết chỗ dính) */
+.sticky-wrap {
+  --lot-w: 150px;
+}
+.sticky-wrap .col-lot {
+  width: var(--lot-w);
+  min-width: var(--lot-w);
+  max-width: var(--lot-w);
+  box-shadow: none;
+}
+.sticky-wrap .col-code {
+  position: sticky;
+  left: var(--lot-w);
+  z-index: 1;
+  background: #ffffff;
+  box-shadow: 2px 0 0 rgba(0, 0, 0, 0.08);
+}
+.sticky-wrap thead th.col-code {
+  z-index: 3;
+  background: #edf2f7;
+}
 
 /* ===== Tab Báo cáo của Leader ===== */
 .leader-report-head {
@@ -1634,4 +1659,122 @@ tbody tr:nth-child(-n + 3) .has-tooltip.tip-multi:hover::after {
   flex: 1 0 auto;
   padding-left: 10px;
   padding-right: 10px;
+}
+
+/* Bảng tiến độ + bảng Quản Lý LOT: chữ nhỏ, ô hẹp để đỡ kéo ngang (chỉ máy tính, điện thoại giữ cỡ riêng) */
+@media screen and (min-width: 769px) and (min-height: 501px),
+  screen and (min-width: 769px) and (pointer: fine) {
+  #matrix-table-container .matrix-table th,
+  #matrix-table-container .matrix-table td,
+  #po-manage-container .matrix-table th,
+  #po-manage-container .matrix-table td {
+    font-size: 11px;
+    padding: 5px 6px;
+  }
+  /* Cột Số LOT hẹp lại, cột Mã hàng dính theo */
+  #matrix-table-container {
+    --lot-w: 124px;
+  }
+  /* Leader: nhỏ hơn chút */
+  #leader-report-container .matrix-table th,
+  #leader-report-container .matrix-table td {
+    font-size: 11.5px;
+    padding: 5px 6px;
+  }
+  /* ===== Thu gọn phần đầu trang Admin để bảng có nhiều chỗ hơn ===== */
+  .content {
+    padding: 12px 16px;
+  }
+  .content .card {
+    padding: 12px;
+    margin-bottom: 10px;
+    border-radius: 6px;
+    box-shadow: none;
+  }
+  .content .card-header-flex {
+    margin-bottom: 8px !important;
+    gap: 8px;
+  }
+  .content .card-header-flex h2 {
+    font-size: 16px;
+    margin: 0;
+  }
+  .content .card-header-flex p {
+    margin: 0;
+    font-size: 12px;
+    color: var(--gray-dark);
+  }
+  .content .card-header-flex .btn,
+  .content .line-view-select {
+    min-height: 30px;
+    padding: 4px 10px;
+    font-size: 12px !important;
+  }
+  /* Bộ lọc */
+  .content .filter-panel {
+    padding: 8px 12px;
+    margin-bottom: 8px;
+  }
+  .content .filter-row {
+    gap: 8px;
+  }
+  .content .filter-item label {
+    margin-bottom: 2px;
+    font-size: 11px;
+  }
+  .content .filter-panel .search-input {
+    min-height: 30px;
+    padding: 4px 8px;
+    font-size: 12px !important;
+  }
+  .content .filter-quick-bar {
+    margin-top: 6px;
+    padding-top: 6px;
+    gap: 5px;
+  }
+  .content .filter-quick-bar .btn-chip {
+    padding: 2px 8px;
+    font-size: 11px;
+  }
+  /* Thẻ số tổng: 1 dòng (nhãn trái, số phải) */
+  .content .kpi-grid {
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+  .content .kpi-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 12px;
+    border-radius: 6px;
+    box-shadow: none;
+  }
+  .content .kpi-label {
+    margin-bottom: 0;
+    font-size: 11px;
+  }
+  .content .kpi-value {
+    font-size: 16px;
+    gap: 6px;
+    white-space: nowrap;
+  }
+  .content .kpi-value small {
+    font-size: 11px;
+  }
+  .content .kpi-sub-badge {
+    font-size: 10.5px;
+    padding: 1px 6px;
+  }
+  /* Dải NG theo công đoạn */
+  .content .stage-ng-bar {
+    padding: 5px 12px;
+    margin-bottom: 8px !important;
+    font-size: 12px;
+    border-radius: 6px;
+  }
+  /* Bảng tiến độ dùng hết phần còn lại của màn hình */
+  #matrix-table-container.sticky-wrap {
+    max-height: calc(100vh - 140px);
+  }
 }
