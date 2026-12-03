@@ -1112,50 +1112,69 @@
         <div id="tab-wip" class="tab-content active" style="order: 2"></div>
 
         <!-- 2. THANH TÌM KIẾM LEADER -->
-        <div
-          id="leader-search-group"
-          style="
-            order: 1;
-            display: flex;
-            gap: 8px;
-            margin-bottom: 14px;
-            width: 100%;
-          "
-        >
-          <div style="flex: 1; min-width: 0">
-            <input
-              type="text"
-              id="search-leader-product"
-              list="leader-product-list"
-              oninput="updateLeaderLotOptions()"
-              placeholder="🔍 MÃ HÀNG..."
-              class="search-input"
-              style="
-                font-weight: 600;
-                color: var(--navy);
-                text-transform: uppercase;
-              "
-              autocomplete="off"
-            />
-            <datalist id="leader-product-list"></datalist>
+        <div id="leader-search-group" style="order: 1">
+          <div class="leader-search-row">
+            <div class="leader-search-box">
+              <input
+                type="text"
+                id="search-leader-product"
+                oninput="updateLeaderLotOptions()"
+                placeholder="🔍 MÃ HÀNG..."
+                class="search-input leader-search-input"
+                autocomplete="off"
+                autocapitalize="characters"
+                enterkeyhint="search"
+              />
+              <button
+                type="button"
+                class="search-clear"
+                aria-label="Xóa mã hàng"
+                onclick="clearLeaderSearch('search-leader-product')"
+              >
+                ✕
+              </button>
+            </div>
+            <div class="leader-search-box combo leader-lot-combo">
+              <input
+                type="text"
+                id="search-leader-lot"
+                role="combobox"
+                aria-expanded="false"
+                aria-controls="search-leader-lot-list"
+                oninput="scheduleLeaderFilter()"
+                onkeydown="leaderSearchEnter(event)"
+                placeholder="🔍 SỐ LOT (vd: 10, 82-10)"
+                class="search-input leader-search-input"
+                autocomplete="off"
+                autocapitalize="characters"
+                enterkeyhint="search"
+              />
+              <button
+                type="button"
+                class="search-clear"
+                aria-label="Xóa số LOT"
+                onclick="clearLeaderSearch('search-leader-lot')"
+              >
+                ✕
+              </button>
+              <button
+                type="button"
+                class="combo-btn"
+                id="search-leader-lot-btn"
+                tabindex="-1"
+                aria-label="Mở danh sách LOT"
+              >
+                ▾
+              </button>
+              <ul
+                id="search-leader-lot-list"
+                class="combo-list hidden"
+                role="listbox"
+              ></ul>
+            </div>
           </div>
-          <div style="flex: 1; min-width: 0">
-            <input
-              type="text"
-              id="search-leader-lot"
-              list="leader-lot-list"
-              oninput="filterLeaderPOs()"
-              placeholder="🔍 SỐ LOT..."
-              class="search-input"
-              style="
-                font-weight: 600;
-                color: var(--navy);
-                text-transform: uppercase;
-              "
-              autocomplete="off"
-            />
-            <datalist id="leader-lot-list"></datalist>
-          </div>
+          <div id="leader-product-chips" class="leader-chip-row"></div>
+          <div id="leader-search-count" class="leader-search-count"></div>
         </div>
 
         <style>

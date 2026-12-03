@@ -1373,7 +1373,8 @@ window.deleteProduct = async function (productCode) {
 
 // Ô gợi ý tự làm (thay <datalist> vì datalist không bật ổn định trên điện thoại
 // và bị đóng khi bảng tự làm mới). getItems() trả về [{ value, label }].
-function setupCombo(inputId, btnId, listId, getItems, onPick) {
+// opts (tùy chọn): match(item, q) so khớp riêng, emptyText chữ khi không có gì.
+function setupCombo(inputId, btnId, listId, getItems, onPick, opts = {}) {
   const input = document.getElementById(inputId);
   const btn = document.getElementById(btnId);
   const list = document.getElementById(listId);
@@ -1387,15 +1388,15 @@ function setupCombo(inputId, btnId, listId, getItems, onPick) {
   };
   const render = (showAll) => {
     const q = showAll ? "" : input.value.trim().toUpperCase();
+    const match =
+      opts.match ||
+      ((it, q) =>
+        it.value.toUpperCase().includes(q) ||
+        String(it.label || "")
+          .toUpperCase()
+          .includes(q));
     const items = getItems()
-      .filter(
-        (it) =>
-          !q ||
-          it.value.toUpperCase().includes(q) ||
-          String(it.label || "")
-            .toUpperCase()
-            .includes(q),
-      )
+      .filter((it) => !q || match(it, q))
       .slice(0, 80);
     activeIdx = -1;
     list.innerHTML = items.length
@@ -1405,7 +1406,7 @@ function setupCombo(inputId, btnId, listId, getItems, onPick) {
               `<li role="option" data-value="${esc(it.value)}"><strong>${esc(it.value)}</strong>${it.label ? ` <small>${esc(it.label)}</small>` : ""}</li>`,
           )
           .join("")
-      : `<li class="combo-empty">Không có mã hàng phù hợp</li>`;
+      : `<li class="combo-empty">${esc(opts.emptyText || "Không có mã hàng phù hợp")}</li>`;
     list.classList.remove("hidden");
     input.setAttribute("aria-expanded", "true");
   };
@@ -3780,73 +3781,204 @@ window.renderLeaderReport = function () {
   stickySecondHeaderRow(box.querySelector("table"));
 };
 
-window.populateLeaderSearchDropdowns = function () {
-  const productList = document.getElementById("leader-product-list");
-  if (!productList) {
-    filterLeaderPOs();
-    return;
+// ===== Tìm LOT nhanh (Leader) =====
+// So khớp bỏ dấu gạch/chấm/khoảng trắng: "8210", "82-10", "82 10" đều ra HGC-26050082-10
+function normKey(s) {
+  return String(s || "").toUpperCase().replace(/[\s._\-\/]/g, "");
+}
+// Lọc + xếp hạng: trùng hẳn LOT > đuôi LOT trùng (-10) > LOT kết thúc bằng > chỉ chứa;
+// mã hàng bắt đầu bằng chuỗi gõ đứng trước mã chỉ chứa chuỗi đó
+function matchLeaderLots(list, productQuery, lotQuery) {
+  const pq = normKey(productQuery);
+  const lq = normKey(lotQuery);
+  if (!pq && !lq) return list.slice();
+  const out = [];
+  list.forEach((po, i) => {
+    let pr = 0;
+    if (pq) {
+      const pc = normKey(po.product_code);
+      if (pc === pq) pr = 0;
+      else if (pc.startsWith(pq)) pr = 1;
+      else if (pc.includes(pq)) pr = 2;
+      else return;
+    }
+    let lr = 0;
+    if (lq) {
+      const raw = String(po.po_number || "").toUpperCase();
+      const ln = normKey(raw);
+      const tail = normKey(raw.split("-").pop());
+      if (ln === lq) lr = 0;
+      else if (tail === lq) lr = 1;
+      else if (ln.endsWith(lq)) lr = 2;
+      else if (ln.includes(lq)) lr = 3;
+      else return;
+    }
+    out.push({ po, lr, pr, i });
+  });
+  // Đã chọn/gõ đúng hẳn 1 số LOT: chỉ giữ LOT đó (không lẫn …-110 khi chọn …-10)
+  if (lq && out.some((x) => x.lr === 0)) {
+    return out
+      .filter((x) => x.lr === 0)
+      .sort((a, b) => a.pr - b.pr || a.i - b.i)
+      .map((x) => x.po);
   }
+  out.sort((a, b) => a.lr - b.lr || a.pr - b.pr || a.i - b.i);
+  return out.map((x) => x.po);
+}
+// Tô đậm phần khớp (so khớp đã bỏ gạch), mọi đoạn chữ đều qua esc()
+function highlightMatch(text, query) {
+  const src = String(text || "");
+  const q = normKey(query);
+  if (!q) return esc(src);
+  const map = [];
+  let norm = "";
+  for (let k = 0; k < src.length; k++) {
+    const c = normKey(src[k]);
+    if (c) {
+      norm += c;
+      map.push(k);
+    }
+  }
+  const at = norm.lastIndexOf(q);
+  if (at === -1) return esc(src);
+  const s = map[at];
+  const e = map[at + q.length - 1] + 1;
+  return `${esc(src.slice(0, s))}<mark class="lot-hit">${esc(src.slice(s, e))}</mark>${esc(src.slice(e))}`;
+}
 
-  const uniqueProducts = [
-    ...new Set(leaderPOsCache.map((po) => po.product_code)),
-  ]
-    .filter(Boolean)
-    .sort((a, b) =>
-      String(a).localeCompare(String(b), "vi", { numeric: true }),
-    );
+const LEADER_PAGE = 30;
+let leaderShowLimit = LEADER_PAGE;
+let leaderFiltered = [];
+let leaderFilterTimer = null;
 
-  productList.innerHTML = uniqueProducts
-    .map((p) => `<option value="${esc(p)}">`)
+function leaderSearchValues() {
+  return {
+    prod: document.getElementById("search-leader-product")?.value || "",
+    lot: document.getElementById("search-leader-lot")?.value || "",
+  };
+}
+
+// Chip mã hàng: chỉ các mã đang có LOT tồn tại line, kèm số LOT, nhiều LOT đứng trước
+function renderLeaderProductChips() {
+  const box = document.getElementById("leader-product-chips");
+  if (!box) return;
+  const { prod } = leaderSearchValues();
+  const pq = normKey(prod);
+  const counts = new Map();
+  leaderPOsCache.forEach((po) => {
+    const code = po.product_code;
+    if (!code) return;
+    counts.set(code, (counts.get(code) || 0) + 1);
+  });
+  let codes = [...counts.entries()];
+  if (pq) codes = codes.filter(([c]) => normKey(c).includes(pq));
+  codes.sort(
+    (a, b) =>
+      b[1] - a[1] ||
+      String(a[0]).localeCompare(String(b[0]), "vi", { numeric: true }),
+  );
+  box.innerHTML = codes
+    .map(([c, n]) => {
+      const on = pq && normKey(c) === pq;
+      return `<button type="button" class="btn-chip" aria-pressed="${on ? "true" : "false"}" data-code="${esc(c)}" onclick="pickLeaderProduct(this.dataset.code)">${esc(c)} <small>(${n})</small></button>`;
+    })
     .join("");
+}
 
+window.pickLeaderProduct = function (code) {
+  const input = document.getElementById("search-leader-product");
+  if (!input) return;
+  input.value = normKey(input.value) === normKey(code) ? "" : code;
   updateLeaderLotOptions();
 };
 
-window.updateLeaderLotOptions = function () {
-  const productInput = document.getElementById("search-leader-product");
-  const lotList = document.getElementById("leader-lot-list");
-  if (!productInput || !lotList) return;
-
-  const selectedProduct = productInput.value.trim().toUpperCase();
-  let availableLots = leaderPOsCache;
-
-  if (selectedProduct) {
-    availableLots = leaderPOsCache.filter((po) =>
-      (po.product_code || "").toUpperCase().includes(selectedProduct),
-    );
+window.clearLeaderSearch = function (id) {
+  const input = document.getElementById(id);
+  if (!input) return;
+  input.value = "";
+  if (id === "search-leader-product") updateLeaderLotOptions();
+  else {
+    leaderShowLimit = LEADER_PAGE;
+    filterLeaderPOs();
   }
+  input.focus();
+};
 
-  const uniqueLots = [
-    ...new Set(availableLots.map((po) => po.po_number)),
-  ].filter(Boolean);
+// Gõ phím: chờ 120ms rồi mới lọc cho đỡ giật
+window.scheduleLeaderFilter = function () {
+  leaderShowLimit = LEADER_PAGE;
+  clearTimeout(leaderFilterTimer);
+  leaderFilterTimer = setTimeout(filterLeaderPOs, 120);
+};
 
-  lotList.innerHTML = uniqueLots
-    .map((l) => `<option value="${esc(l)}">`)
-    .join("");
+// Enter khi chỉ còn 1 LOT: mở luôn LOT đó
+window.leaderSearchEnter = function (e) {
+  if (e.key !== "Enter") return;
+  e.preventDefault();
+  if (leaderFiltered.length === 1) {
+    e.target.blur();
+    const card = document.querySelector("#tab-wip .leader-wip-card");
+    if (card) card.click();
+  }
+};
 
+window.showMoreLeaderLots = function () {
+  leaderShowLimit += LEADER_PAGE;
+  renderLeaderPOs(leaderFiltered);
+};
+
+window.populateLeaderSearchDropdowns = function () {
+  renderLeaderProductChips();
   filterLeaderPOs();
 };
 
-window.filterLeaderPOs = function () {
-  const prodVal =
-    document
-      .getElementById("search-leader-product")
-      ?.value.trim()
-      .toUpperCase() || "";
-  const lotVal =
-    document.getElementById("search-leader-lot")?.value.trim().toUpperCase() ||
-    "";
-
-  const filtered = leaderPOsCache.filter((po) => {
-    const matchProd =
-      prodVal === "" || (po.product_code || "").toUpperCase().includes(prodVal);
-    const matchLot =
-      lotVal === "" || (po.po_number || "").toUpperCase().includes(lotVal);
-    return matchProd && matchLot;
-  });
-
-  renderLeaderPOs(filtered);
+window.updateLeaderLotOptions = function () {
+  renderLeaderProductChips();
+  scheduleLeaderFilter();
 };
+
+window.filterLeaderPOs = function () {
+  clearTimeout(leaderFilterTimer);
+  const { prod, lot } = leaderSearchValues();
+  leaderFiltered = matchLeaderLots(leaderPOsCache, prod, lot);
+  const countEl = document.getElementById("leader-search-count");
+  if (countEl) {
+    countEl.textContent =
+      normKey(prod) || normKey(lot)
+        ? `Tìm thấy ${leaderFiltered.length} / ${leaderPOsCache.length} LOT`
+        : "";
+  }
+  renderLeaderPOs(leaderFiltered);
+};
+
+// Ô SỐ LOT có ▾: xổ các LOT tồn (theo mã hàng đang lọc) để chạm chọn nhanh
+function getLeaderLotItems() {
+  const { prod } = leaderSearchValues();
+  const seen = new Map();
+  matchLeaderLots(leaderPOsCache, prod, "").forEach((po) => {
+    const key = po.po_number;
+    if (!key) return;
+    const part = `${getStageNameById(po.from_stage)} · ${po.qty_available}`;
+    if (seen.has(key)) seen.get(key).label += `, ${part}`;
+    else
+      seen.set(key, { value: key, label: `${po.product_code || ""} · ${part}` });
+  });
+  return [...seen.values()];
+}
+setupCombo(
+  "search-leader-lot",
+  "search-leader-lot-btn",
+  "search-leader-lot-list",
+  getLeaderLotItems,
+  () => {
+    leaderShowLimit = LEADER_PAGE;
+    filterLeaderPOs();
+  },
+  {
+    match: (it, q) => normKey(it.value).includes(normKey(q)),
+    emptyText: "Không có LOT phù hợp",
+  },
+);
 
 function renderLeaderPOs(data) {
   const selectEl = document.getElementById("po-select");
@@ -3867,7 +3999,12 @@ function renderLeaderPOs(data) {
   wipContainer.innerHTML = "";
 
   if (data.length > 0) {
-    data.forEach((po) => {
+    const sv = leaderSearchValues();
+    const lotQuery = sv.lot;
+    // Tìm còn đúng 1 LOT: viền nổi để chạm luôn
+    const onlyOne = data.length === 1 && normKey(sv.prod + sv.lot) !== "";
+    const frag = document.createDocumentFragment();
+    data.forEach((po, idx) => {
       const currentStageName = getStageNameById(po.from_stage);
       const toStageName = getStageNameById(po.to_stage_name);
 
@@ -3887,22 +4024,33 @@ function renderLeaderPOs(data) {
       option.textContent = optionText;
       selectEl.appendChild(option);
 
+      // Chỉ dựng tối đa leaderShowLimit thẻ, còn lại bấm "Xem thêm"
+      if (idx >= leaderShowLimit) return;
       const card = document.createElement("div");
-      card.className = "card leader-wip-card";
+      card.className = "card leader-wip-card" + (onlyOne ? " leader-only-match" : "");
       card.style.borderLeft = "4px solid var(--green)";
       card.style.cursor = "pointer";
       card.onclick = () => quickSelectLeaderPO(optionValue);
       const gcnTag = gcnBadge(po.from_stage, po.to_stage_name);
       card.innerHTML = `
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; gap:8px; flex-wrap:wrap;">
-          <h3 style="color: var(--navy); margin:0;">${esc(po.po_number)} <span class="wip-product-code">${esc(po.product_code)}</span> ${gcnTag}</h3>
+          <h3 style="color: var(--navy); margin:0;">${highlightMatch(po.po_number, lotQuery)} <span class="wip-product-code">${esc(po.product_code)}</span> ${gcnTag}</h3>
           <span class="btn-chip" style="background:#eaf1f8; color:var(--navy);">Chạm để giao ➔</span>
         </div>
         <p style="margin-bottom: 4px;">📦 Tồn tại trạm: <strong class="text-primary" style="font-size: 17px;">${esc(po.qty_available)}</strong></p>
         <p style="font-size: 13px;">📍 Hiện tại: <strong style="color: var(--maroon);">${esc(currentStageName)}</strong> ➔ Tiếp theo: <strong>${esc(toStageName)}</strong></p>
       `;
-      wipContainer.appendChild(card);
+      frag.appendChild(card);
     });
+    if (data.length > leaderShowLimit) {
+      const more = document.createElement("button");
+      more.type = "button";
+      more.className = "btn btn-secondary leader-more-btn";
+      more.textContent = `Xem thêm ${data.length - leaderShowLimit} LOT`;
+      more.onclick = showMoreLeaderLots;
+      frag.appendChild(more);
+    }
+    wipContainer.appendChild(frag);
 
     if (currentSelectedPoKey) {
       const options = Array.from(selectEl.options);
@@ -3919,7 +4067,12 @@ function renderLeaderPOs(data) {
     }
   } else {
     selectEl.innerHTML = '<option value="">Chưa có dữ liệu</option>';
-    wipContainer.innerHTML = `<div class="card" style="text-align: center; color: var(--gray-dark); padding: 30px;">Không có lô hàng nào đang chờ tại công đoạn bạn quản lý.</div>`;
+    const sv = leaderSearchValues();
+    const msg =
+      leaderPOsCache.length > 0 && normKey(sv.prod + sv.lot)
+        ? "Không tìm thấy LOT khớp. Bấm ✕ để xóa ô tìm."
+        : "Không có lô hàng nào đang chờ tại công đoạn bạn quản lý.";
+    wipContainer.innerHTML = `<div class="card" style="text-align: center; color: var(--gray-dark); padding: 30px;">${msg}</div>`;
   }
 }
 
