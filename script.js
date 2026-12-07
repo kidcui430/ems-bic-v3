@@ -874,6 +874,11 @@ async function placeStageInLineGroup(stageId) {
   await saveStageOrder();
 }
 
+// Mã công đoạn hệ thống (code dựa vào): không cho đổi mã, giống worker
+const SYSTEM_STAGE_IDS = [
+  "KHO", "XUAT_GCN", "NHAN_GCN", "KIEM_TRA", "THANH_PHAM", "DA_GIAO", "SCRAP_NG", "NG", "DELETED",
+];
+
 window.startEditStage = function (stageId) {
   const stg = globalStages.find((s) => s.id === stageId);
   if (!stg) return;
@@ -881,8 +886,13 @@ window.startEditStage = function (stageId) {
   document.getElementById("stg-original-id").value = stg.id;
   const idInput = document.getElementById("stg-id");
   idInput.value = stg.id;
-  idInput.readOnly = true;
-  idInput.style.backgroundColor = "#edf2f7";
+  // Mã thường: cho sửa (đổi luôn tồn, lịch sử, lộ trình). Mã hệ thống: khóa.
+  const isSystem = SYSTEM_STAGE_IDS.includes(String(stg.id).toUpperCase());
+  idInput.readOnly = isSystem;
+  idInput.style.backgroundColor = isSystem ? "#edf2f7" : "#fff";
+  idInput.title = isSystem
+    ? "Mã hệ thống, không đổi được (chỉ đổi Tên / Line)"
+    : "Có thể đổi mã: tồn kho, lịch sử và lộ trình mã hàng sẽ đổi theo";
   document.getElementById("stg-name").value = stg.stage_name;
   document.getElementById("stg-line").value = stg.line_id || "";
   document.getElementById("stage-form-title").textContent =
@@ -971,10 +981,43 @@ if (formStageManager) {
     if (!stgId || !stgName || !stgLine) {
       return notify("Vui lòng nhập đầy đủ Mã, Tên công đoạn và Line quản lý!");
     }
-    const oldStage = globalStages.find((s) => s.id.toUpperCase() === stgId);
+    // Sửa mà mã khác mã gốc = đổi mã công đoạn
+    const originalId = String(
+      document.getElementById("stg-original-id").value || "",
+    ).toUpperCase();
+    const renaming = mode !== "create" && originalId && stgId !== originalId;
+    const oldStage = globalStages.find(
+      (s) => s.id.toUpperCase() === (renaming ? originalId : stgId),
+    );
     const oldLine = oldStage
       ? String(oldStage.line_id || "").toUpperCase()
       : "";
+    if (renaming) {
+      if (!/^[A-Z0-9_]+$/.test(stgId) || /_NGK?$/.test(stgId)) {
+        return notify(
+          "Mã công đoạn chỉ gồm chữ A-Z, số và dấu _ (không kết thúc bằng _NG / _NGK).",
+        );
+      }
+      if (globalStages.some((s) => s.id.toUpperCase() === stgId)) {
+        return notify(`Mã công đoạn "${stgId}" đã tồn tại, hãy chọn mã khác.`);
+      }
+      const used = productsCache.filter((p) => {
+        try {
+          return JSON.parse(p.routing_map || "[]").some(
+            (s) => String(s.stage_id).toUpperCase() === originalId,
+          );
+        } catch (e) {
+          return false;
+        }
+      }).length;
+      const ok = await confirmDialog(
+        `Đổi mã công đoạn ${originalId} → ${stgId}?\n\n` +
+          `Sẽ cập nhật lộ trình ${used} mã hàng, tồn kho (cả NG) và lịch sử chuyển của công đoạn này. ` +
+          `Số lượng không đổi.`,
+        { okText: "Đổi mã" },
+      );
+      if (!ok) return;
+    }
 
     try {
       let res;
@@ -995,7 +1038,7 @@ if (formStageManager) {
         });
       } else {
         res = await apiFetch(
-          `${API_BASE_URL}/api/stages/${encodeURIComponent(stgId)}`,
+          `${API_BASE_URL}/api/stages/${encodeURIComponent(renaming ? originalId : stgId)}`,
           {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
@@ -1003,6 +1046,7 @@ if (formStageManager) {
               id: stgId,
               stage_name: stgName,
               line_id: stgLine,
+              ...(renaming ? { new_id: stgId } : {}),
             }),
           },
         );
@@ -1016,15 +1060,24 @@ if (formStageManager) {
       notify(
         mode === "create"
           ? `Đã thêm công đoạn mới: ${stgName} (${stgId}) - Line: ${stgLine}`
-          : `Đã cập nhật công đoạn: ${stgName} (${stgId}) ➔ Line: ${stgLine}`,
+          : renaming
+            ? `Đã đổi mã công đoạn ${originalId} → ${stgId} (${data.products || 0} mã hàng cập nhật lộ trình).`
+            : `Đã cập nhật công đoạn: ${stgName} (${stgId}) ➔ Line: ${stgLine}`,
       );
       resetStageForm();
       await loadNGDropdownsThorough();
+      if (renaming) {
+        // Lộ trình và số liệu bảng tiến độ đổi theo mã mới: tải lại từ server
+        await fetchProductsList();
+        if (currentMatrixData) {
+          fetchMatrixReport();
+        }
+      }
       // Chỉ dời vị trí khi thêm mới hoặc đổi Line (không đụng thứ tự cũ khi chỉ đổi tên)
       if (mode === "create" || oldLine !== stgLine) {
         await placeStageInLineGroup(stgId);
       }
-      renderMasterTable(productsCache);
+      filterMasterData();
       if (currentMatrixData) {
         currentMatrixData.columns = [...globalStages];
         filterMatrix();
@@ -1388,13 +1441,13 @@ function setupCombo(inputId, btnId, listId, getItems, onPick, opts = {}) {
   };
   const render = (showAll) => {
     const q = showAll ? "" : input.value.trim().toUpperCase();
+    // Mặc định: mã bỏ gạch/chấm (8210 ra 82-10), tên bỏ dấu (nhiet ra Nhiệt)
     const match =
       opts.match ||
       ((it, q) =>
-        it.value.toUpperCase().includes(q) ||
-        String(it.label || "")
-          .toUpperCase()
-          .includes(q));
+        normKey(it.value).includes(normKey(q)) ||
+        foldText(it.value).includes(foldText(q)) ||
+        foldText(it.label).includes(foldText(q)));
     const items = getItems()
       .filter((it) => !q || match(it, q))
       .slice(0, 80);
@@ -1517,12 +1570,14 @@ function updateProductAutocompleteLists() {
   }
 }
 
-function renderMasterTable(data) {
+function renderMasterTable(data, query = "") {
   const container = document.getElementById("master-list-container");
   if (!container) return;
 
   if (!data || data.length === 0) {
-    container.innerHTML = `<p style="padding: 16px; text-align:center; color:var(--muted);">Không tìm thấy mã hàng nào trên D1.</p>`;
+    container.innerHTML = query
+      ? `<p style="padding: 16px; text-align:center; color:var(--muted);">Không có mã hàng khớp «${esc(query)}». Xóa ô tìm để xem tất cả.</p>`
+      : `<p style="padding: 16px; text-align:center; color:var(--muted);">Không tìm thấy mã hàng nào trên D1.</p>`;
     return;
   }
 
@@ -1564,7 +1619,7 @@ function renderMasterTable(data) {
     }
 
     html += `<tr>
-      <td style="font-weight:bold; color:var(--navy);">${esc(p.product_code)}</td>
+      <td style="font-weight:bold; color:var(--navy);">${query ? highlightMatch(p.product_code, query) : esc(p.product_code)}</td>
       <td>${esc(p.product_name || "-")}</td>
       <td>${routingText}</td>
       <td style="text-align:center;">
@@ -1579,23 +1634,79 @@ function renderMasterTable(data) {
   container.innerHTML = html + `</tbody></table>`;
 }
 
-window.filterMasterData = function () {
-  const val = (document.getElementById("search-master")?.value || "")
-    .toLowerCase()
-    .trim();
-  if (!val) {
-    renderMasterTable(productsCache);
-    return;
+// Tên công đoạn hiển thị trong lộ trình (không dò chuỗi JSON thô)
+function routingStageNames(p) {
+  try {
+    const steps =
+      typeof p.routing_map === "string"
+        ? JSON.parse(p.routing_map)
+        : p.routing_map || [];
+    return steps.map((s) => getStageNameById(s.stage_id)).join(" ");
+  } catch (e) {
+    return "";
   }
-  renderMasterTable(
-    productsCache.filter((p) => {
-      const codeMatch = (p.product_code || "").toLowerCase().includes(val);
-      const nameMatch = (p.product_name || "").toLowerCase().includes(val);
-      const routeMatch = (p.routing_map || "").toLowerCase().includes(val);
-      return codeMatch || nameMatch || routeMatch;
-    }),
-  );
+}
+
+// Lọc mã hàng: trùng hẳn mã -> chỉ mã đó; còn lại mọi từ phải khớp mã (bỏ gạch),
+// tên hàng hoặc tên công đoạn (bỏ dấu). Mã khớp đứng trước tên/công đoạn.
+function matchMasterProducts(list, query) {
+  const q = String(query || "").trim();
+  if (!q) return list.slice();
+  const exact = list.filter((p) => normKey(p.product_code) === normKey(q));
+  if (exact.length) return exact;
+  const words = q.split(/\s+/).filter(Boolean);
+  const out = [];
+  list.forEach((p, i) => {
+    const code = normKey(p.product_code);
+    const text = foldText(`${p.product_name || ""} ${routingStageNames(p)}`);
+    let rank = 2;
+    const ok = words.every((w) => {
+      const k = normKey(w);
+      if (k && code.includes(k)) {
+        if (code.startsWith(k)) rank = Math.min(rank, 0);
+        else rank = Math.min(rank, 1);
+        return true;
+      }
+      return text.includes(foldText(w));
+    });
+    if (ok) out.push({ p, rank, i });
+  });
+  out.sort((a, b) => a.rank - b.rank || a.i - b.i);
+  return out.map((x) => x.p);
+}
+
+let masterFilterTimer = null;
+window.scheduleMasterFilter = function () {
+  clearTimeout(masterFilterTimer);
+  masterFilterTimer = setTimeout(filterMasterData, 120);
 };
+
+window.filterMasterData = function () {
+  clearTimeout(masterFilterTimer);
+  const val = (document.getElementById("search-master")?.value || "").trim();
+  const rows = matchMasterProducts(productsCache, val);
+  const countEl = document.getElementById("master-search-count");
+  if (countEl) {
+    countEl.textContent = val
+      ? `Hiện ${rows.length} / ${productsCache.length} mã hàng`
+      : "";
+  }
+  renderMasterTable(rows, val);
+};
+
+setupCombo(
+  "search-master",
+  "search-master-btn",
+  "search-master-list",
+  () =>
+    productsCache
+      .map((p) => ({
+        value: String(p.product_code || ""),
+        label: p.product_name || "",
+      }))
+      .sort((a, b) => a.value.localeCompare(b.value, "vi", { numeric: true })),
+  () => filterMasterData(),
+);
 
 // ==========================================
 // 4. QUẢN LÝ LOT / PO & XỬ LÝ HÀNG LỖI (NG)
@@ -2486,7 +2597,15 @@ window.toggleMatrixKPI = function () {
   document.getElementById("btn-toggle-kpi")?.setAttribute("aria-pressed", on);
 };
 
+// Gõ ô Mã/LOT: chờ 150ms mới dựng lại bảng cho đỡ khựng
+let matrixTypeTimer = null;
+window.scheduleMatrixFilter = function () {
+  clearTimeout(matrixTypeTimer);
+  matrixTypeTimer = setTimeout(filterMatrix, 150);
+};
+
 window.filterMatrix = function () {
+  clearTimeout(matrixTypeTimer);
   // Bộ lọc khác lần tải trước: hẹn tải lại từ server (gõ liên tục chỉ gọi 1 lần)
   if (
     currentUser?.role === "ADMIN" &&
@@ -2506,6 +2625,12 @@ window.filterMatrix = function () {
     .trim()
     .toUpperCase();
   const statusVal = document.getElementById("search-status")?.value || "ALL";
+  // So khớp bỏ gạch/chấm; mã trùng hẳn (chọn từ ▾) thì chỉ lấy đúng mã đó
+  const lotKey = normKey(lotVal);
+  const codeKey = normKey(codeVal);
+  const codeExact =
+    !!codeKey &&
+    currentMatrixData.rows.some((r) => normKey(r.product_code) === codeKey);
 
   filteredMatrixRows = currentMatrixData.rows.filter((r) => {
     let matchDate = true;
@@ -2519,10 +2644,12 @@ window.filterMatrix = function () {
       matchDate = false;
     }
 
-    const matchLot =
-      !lotVal || (r.po_number || "").toUpperCase().includes(lotVal);
+    const matchLot = !lotKey || normKey(r.po_number).includes(lotKey);
     const matchCode =
-      !codeVal || (r.product_code || "").toUpperCase().includes(codeVal);
+      !codeKey ||
+      (codeExact
+        ? normKey(r.product_code) === codeKey
+        : normKey(r.product_code).includes(codeKey));
 
     let matchStatus = true;
     if (statusVal === "WIP") {
@@ -3317,6 +3444,7 @@ const LOG_TYPE_LABELS = {
   SHIP: "Giao khách",
   RENAME: "Đổi mã hàng",
   RENAME_LOT: "Đổi Số LOT",
+  RENAME_STAGE: "Đổi mã công đoạn",
   UNDO: "Hoàn tác",
 };
 
@@ -3324,12 +3452,15 @@ const LOG_TYPE_LABELS = {
 window.undoMove = async function (id) {
   const log = historyLogCache.find((l) => String(l.id) === String(id));
   if (!log) return;
+  const isNG = log.type === "NG";
   const fromName = stageDisplayName(log.from_stage);
   const toName = stageDisplayName(log.to_stage);
   const moved = Number(log.qty) || 0;
   // Cho trả một phần (ví dụ chỉ 89 trong 192 bị chuyển nhầm)
   const values = await formDialog(
-    `Hoàn tác LOT ${log.po_id}: ${fromName} → ${toName} (đã chuyển ${moved}). Trả bao nhiêu pcs từ ${toName} về ${fromName}?`,
+    isNG
+      ? `Hoàn tác NG LOT ${log.po_id} tại ${fromName} (đã ghi ${moved} NG). Trả bao nhiêu pcs từ NG về tồn OK của ${fromName}?`
+      : `Hoàn tác LOT ${log.po_id}: ${fromName} → ${toName} (đã chuyển ${moved}). Trả bao nhiêu pcs từ ${toName} về ${fromName}?`,
     [
       {
         name: "qty",
@@ -3355,7 +3486,11 @@ window.undoMove = async function (id) {
     const data = await res.json().catch(() => ({}));
     if (!res.ok)
       return notify("Không thể hoàn tác: " + (data.error || "Lỗi máy chủ"));
-    notify(`Đã trả ${qty} pcs LOT ${log.po_id} về ${fromName}.`);
+    notify(
+      isNG
+        ? `Đã trả ${qty} pcs NG LOT ${log.po_id} về tồn ${fromName}. Leader ${fromName} chuyển lại là Đạt.`
+        : `Đã trả ${qty} pcs LOT ${log.po_id} về ${fromName}.`,
+    );
     await fetchHistoryLog(false);
   } catch (e) {
     notify("Lỗi kết nối API khi hoàn tác!");
@@ -3403,7 +3538,7 @@ window.filterHistoryLog = function (role) {
       const prd = (log.product_code || "").toUpperCase();
       // Đổi mã hàng / đổi Số LOT: tìm được cả theo tên cũ
       const oldName =
-        log.type === "RENAME" || log.type === "RENAME_LOT"
+        ["RENAME", "RENAME_LOT", "RENAME_STAGE"].includes(log.type)
           ? String(log.from_stage || "").toUpperCase()
           : "";
       matchKw =
@@ -3501,7 +3636,7 @@ function renderHistoryTable(data, tbodyId) {
           <td style="font-weight:bold;">${esc(log.qty || 0)}</td>
           <td>${esc(stageDisplayName(log.from_stage))}</td>
           <td>${esc(stageDisplayName(log.to_stage))}${
-            canUndo && log.type === "PASS" && log.id
+            canUndo && (log.type === "PASS" || log.type === "NG") && log.id
               ? ` <button type="button" class="btn-icon btn-icon-edit" style="margin-left:6px;" data-id="${esc(log.id)}" onclick="undoMove(this.dataset.id)" title="Trả số lượng về công đoạn cũ">↶ Hoàn tác</button>`
               : ""
           }</td>
@@ -3785,6 +3920,16 @@ window.renderLeaderReport = function () {
 // So khớp bỏ dấu gạch/chấm/khoảng trắng: "8210", "82-10", "82 10" đều ra HGC-26050082-10
 function normKey(s) {
   return String(s || "").toUpperCase().replace(/[\s._\-\/]/g, "");
+}
+// Chữ thường, bỏ dấu tiếng Việt: "Nhiệt luyện" -> "nhiet luyen"
+function foldText(s) {
+  return String(s || "")
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .replace(/[đĐ]/g, "d")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
 }
 // Lọc + xếp hạng: trùng hẳn LOT > đuôi LOT trùng (-10) > LOT kết thúc bằng > chỉ chứa;
 // mã hàng bắt đầu bằng chuỗi gõ đứng trước mã chỉ chứa chuỗi đó

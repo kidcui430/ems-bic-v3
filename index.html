@@ -277,14 +277,34 @@
                     Làm mới
                   </button>
                 </div>
-                <input
-                  type="text"
-                  id="search-master"
-                  class="search-input w-100"
-                  placeholder="🔍 Tìm theo Mã hàng, Tên hàng hoặc Công đoạn..."
-                  oninput="filterMasterData()"
-                  style="margin-bottom: 12px"
-                />
+                <div class="combo master-search-combo">
+                  <input
+                    type="text"
+                    id="search-master"
+                    class="search-input w-100"
+                    placeholder="🔍 Chọn hoặc gõ mã hàng, tên hàng, công đoạn..."
+                    oninput="scheduleMasterFilter()"
+                    autocomplete="off"
+                    role="combobox"
+                    aria-expanded="false"
+                    aria-controls="search-master-list"
+                  />
+                  <button
+                    type="button"
+                    class="combo-btn"
+                    id="search-master-btn"
+                    tabindex="-1"
+                    aria-label="Mở danh sách mã hàng"
+                  >
+                    ▾
+                  </button>
+                  <ul
+                    id="search-master-list"
+                    class="combo-list hidden"
+                    role="listbox"
+                  ></ul>
+                </div>
+                <div id="master-search-count" class="master-search-count"></div>
                 <div
                   id="master-list-container"
                   style="max-height: 540px; overflow-y: auto"
@@ -768,7 +788,7 @@
                       id="search-code"
                       class="search-input"
                       placeholder="🔍 Tất cả mã hàng..."
-                      oninput="filterMatrix()"
+                      oninput="scheduleMatrixFilter()"
                       style="text-transform: uppercase"
                       autocomplete="off"
                       role="combobox"
@@ -798,7 +818,7 @@
                     id="search-lot"
                     class="search-input"
                     placeholder="🔍 Tìm Số LOT..."
-                    oninput="filterMatrix()"
+                    oninput="scheduleMatrixFilter()"
                     style="text-transform: uppercase"
                   />
                 </div>

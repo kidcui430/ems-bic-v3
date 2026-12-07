@@ -567,6 +567,62 @@
         path.replace("/api/stages/", ""),
       ).toUpperCase();
       const stg = db.stages.find((s) => s.id === stgId);
+      const newId = String(body.new_id || "").trim().toUpperCase();
+      if (newId && newId !== stgId) {
+        // Đổi mã công đoạn giống worker: stages, inventory, history, routing_map
+        const SYS = ["KHO", "XUAT_GCN", "NHAN_GCN", "KIEM_TRA", "THANH_PHAM", "DA_GIAO", "SCRAP_NG", "NG", "DELETED"];
+        if (!/^[A-Z0-9_]+$/.test(newId) || /_NGK?$/.test(newId))
+          return makeJsonRes({ error: "Mã công đoạn mới không hợp lệ (chỉ A-Z, số, _; không kết thúc _NG/_NGK). (Mock)" }, 400);
+        if (SYS.includes(stgId) || SYS.includes(newId))
+          return makeJsonRes({ error: "Mã hệ thống không đổi được. Chỉ đổi tên hoặc Line. (Mock)" }, 400);
+        const upNew = [newId, `${newId}_NG`, `${newId}_NGK`];
+        if (db.stages.some((s) => s.id === newId) || db.inventory.some((i) => upNew.includes(String(i.stage_id).toUpperCase())))
+          return makeJsonRes({ error: `Mã công đoạn "${newId}" đã tồn tại hoặc còn dữ liệu cũ. (Mock)` }, 400);
+        if (!stg) return makeJsonRes({ error: `Không tìm thấy công đoạn ${stgId}. (Mock)` }, 404);
+        const mapId = (v) => {
+          const u = String(v || "").toUpperCase();
+          if (u === stgId) return newId;
+          if (u === `${stgId}_NG`) return `${newId}_NG`;
+          if (u === `${stgId}_NGK`) return `${newId}_NGK`;
+          return v;
+        };
+        let products = 0;
+        (db.products || []).forEach((p) => {
+          let steps;
+          try {
+            steps = JSON.parse(p.routing_map || "[]");
+          } catch (e) {
+            return;
+          }
+          if (!steps.some((s) => String(s.stage_id).toUpperCase() === stgId)) return;
+          products++;
+          p.routing_map = JSON.stringify(
+            steps.map((s) => (String(s.stage_id).toUpperCase() === stgId ? { ...s, stage_id: newId } : s)),
+          );
+        });
+        db.inventory.forEach((i) => (i.stage_id = mapId(i.stage_id)));
+        db.history.forEach((h) => {
+          if (["RENAME", "RENAME_LOT", "RENAME_STAGE"].includes(h.type)) return;
+          h.from_stage = mapId(h.from_stage);
+          h.to_stage = mapId(h.to_stage);
+        });
+        stg.id = newId;
+        stg.stage_name = body.stage_name;
+        stg.line_id = body.line_id;
+        db.history.unshift({
+          id: Date.now() + Math.random(),
+          timestamp: nowUTCString(),
+          user_id: Number(authHeader.replace("Bearer mock-token-", "")),
+          po_id: null,
+          from_stage: stgId,
+          to_stage: newId,
+          qty: 0,
+          type: "RENAME_STAGE",
+          note: `Đổi mã công đoạn ${stgId} -> ${newId} (${body.stage_name})`,
+        });
+        saveDB(db);
+        return makeJsonRes({ success: true, renamed: true, id: newId, products });
+      }
       if (stg) {
         stg.stage_name = body.stage_name;
         stg.line_id = body.line_id;
@@ -819,9 +875,10 @@
         const status = String(sp.get("status") || "").toUpperCase();
         const from = sp.get("from") || "";
         const to = sp.get("to") || "";
-        const lotQ = String(sp.get("lot") || "").toUpperCase();
-        const codeQ = String(sp.get("code") || "").toUpperCase();
-        const q = String(sp.get("q") || "").toUpperCase();
+        const nk = (v) => String(v || "").toUpperCase().replace(/[\s._\-\/]/g, "");
+        const lotQ = nk(sp.get("lot"));
+        const codeQ = nk(sp.get("code"));
+        const q = nk(sp.get("q"));
         const limit = Math.min(1000, Math.max(1, parseInt(sp.get("limit")) || 500));
         const meId = Number(String(authHeader).replace("Bearer mock-token-", "")) || 0;
         const me = db.users.find((x) => x.id === meId);
@@ -848,8 +905,8 @@
           if (status === "SHIPPED" && !(row.qty_shipped > 0)) return false;
           if (from && !(row.production_date >= from)) return false;
           if (to && !(row.production_date <= to)) return false;
-          const lotUp = String(row.lot_number).toUpperCase();
-          const codeUp = String(row.product_code).toUpperCase();
+          const lotUp = nk(row.lot_number);
+          const codeUp = nk(row.product_code);
           if (lotQ && !lotUp.includes(lotQ)) return false;
           if (codeQ && !codeUp.includes(codeQ)) return false;
           if (q && !lotUp.includes(q) && !codeUp.includes(q)) return false;
@@ -946,7 +1003,8 @@
       const n = db.history.length;
       const log = db.history.find((h, idx) => Number(h.id || n - idx) === logId);
       if (!log) return makeJsonRes({ error: "Không tìm thấy giao dịch!" }, 404);
-      if (log.type !== "PASS") return makeJsonRes({ error: "Chỉ hoàn tác được lần chuyển Đạt (PASS)!" }, 400);
+      if (log.type !== "PASS" && log.type !== "NG") return makeJsonRes({ error: "Chỉ hoàn tác được lần chuyển Đạt (PASS) hoặc ghi NG!" }, 400);
+      const isNG = log.type === "NG";
       const tag = `Hoàn tác #${logId}:`;
       const moved = Number(log.qty) || 0;
       const undone = db.history
@@ -958,9 +1016,11 @@
       if (!Number.isInteger(q) || q < 1 || q > remain)
         return makeJsonRes({ error: `Số lượng trả về phải từ 1 đến ${remain}!` }, 400);
       const backTo = String(log.from_stage).toUpperCase();
-      const takeFrom = String(log.to_stage).toUpperCase();
+      const takeFrom = isNG ? backTo + "_NG" : String(log.to_stage).toUpperCase();
       const src = db.inventory.find((i) => i.lot_number === log.po_id && i.stage_id.toUpperCase() === takeFrom);
       const have = src ? src.quantity : 0;
+      if (have < q && isNG)
+        return makeJsonRes({ error: `NG tại line ${backTo} chỉ còn ${have}/${q} của LOT ${log.po_id}: phần còn lại đã chuyển Kho NG Kensa hoặc đã xử lý, không hoàn tác được. (Mock)` }, 400);
       if (have < q)
         return makeJsonRes({ error: `${takeFrom} chỉ còn ${have}/${q} của LOT ${log.po_id}: hàng đã chuyển tiếp. Hãy hoàn tác lần chuyển sau trước.` }, 400);
       src.quantity -= q;
@@ -980,7 +1040,7 @@
         to_stage: backTo,
         qty: q,
         type: "UNDO",
-        note: `${tag} trả ${q}/${moved} từ ${takeFrom} về ${backTo}`,
+        note: isNG ? `${tag} trả ${q}/${moved} NG về tồn ${backTo}` : `${tag} trả ${q}/${moved} từ ${takeFrom} về ${backTo}`,
       });
       saveDB(db);
       return makeJsonRes({ success: true, lot_number: log.po_id, back_to: backTo, qty: q, remain: remain - q });
@@ -1401,7 +1461,7 @@
           if (type === "PASS" && h.type !== "PASS") return false;
           if (type === "NG" && !["NG", "NG_TRANSFER", "REWORK", "SCRAP"].includes(h.type)) return false;
           if (q) {
-            const hay = [h.po_id, h.product_code, h.type === "RENAME" || h.type === "RENAME_LOT" ? h.from_stage : ""].map((x) => String(x || "").toUpperCase());
+            const hay = [h.po_id, h.product_code, ["RENAME", "RENAME_LOT", "RENAME_STAGE"].includes(h.type) ? h.from_stage : "", h.type === "RENAME_STAGE" ? h.to_stage : ""].map((x) => String(x || "").toUpperCase());
             if (!hay.some((x) => x.includes(q))) return false;
           }
           if (bTs && !(h.timestamp < bTs || (h.timestamp === bTs && h.id < bId))) return false;

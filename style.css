@@ -878,6 +878,17 @@ select:focus,
 .leader-lot-combo .search-clear {
   right: 44px;
 }
+.master-search-combo {
+  margin-bottom: 6px;
+}
+.master-search-count {
+  font-size: 12px;
+  color: #4a5568;
+  margin-bottom: 6px;
+}
+.master-search-count:empty {
+  display: none;
+}
 .leader-lot-combo .combo-list {
   left: calc(-100% - 8px);
   max-height: 50vh;

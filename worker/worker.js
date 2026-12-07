@@ -526,15 +526,133 @@ function likeParam(v) {
   return "%" + String(v).replace(/[%_\\]/g, (c) => "\\" + c) + "%";
 }
 
+// ===== Đổi mã công đoạn (X -> NEW) =====
+// Mã công đoạn nằm ở: Stages_Config.id, Stages.stage_id, Inventory.stage_id (X, X_NG, X_NGK),
+// Transactions_Log.from_stage/to_stage (X, X_NG, X_NGK) và Products.routing_map (JSON).
+// LƯU Ý: sau này thêm bảng có cột stage_id (Machines, Production_Plans, BOM...) phải đổi thêm ở đây.
+// Mã hệ thống mà code dựa vào thì không cho đổi (chỉ đổi tên hiển thị / Line).
+const SYSTEM_STAGE_IDS = [
+  "KHO", "XUAT_GCN", "NHAN_GCN", "KIEM_TRA", "THANH_PHAM", "DA_GIAO", "SCRAP_NG", "NG", "DELETED",
+];
+async function renameStageId(env, oldId, newId, stgName, stgLine, uid) {
+  const bad = (error, status = 400) => ({ status, body: { error } });
+  if (!/^[A-Z0-9_]+$/.test(newId)) {
+    return bad("Mã công đoạn mới chỉ gồm chữ A-Z, số và dấu gạch dưới (_).");
+  }
+  if (/_NGK?$/.test(newId)) {
+    return bad("Mã công đoạn không được kết thúc bằng _NG hoặc _NGK.");
+  }
+  if (SYSTEM_STAGE_IDS.includes(oldId) || SYSTEM_STAGE_IDS.includes(newId)) {
+    return bad(`Mã hệ thống (${SYSTEM_STAGE_IDS.join(", ")}) không đổi được. Chỉ đổi tên hoặc Line.`);
+  }
+  if (!stgName || !stgLine) return bad("Thiếu Tên công đoạn hoặc Line!");
+  const cur = await env.DB.prepare(`SELECT id FROM Stages_Config WHERE UPPER(id) = ?`)
+    .bind(oldId)
+    .first();
+  if (!cur) return bad(`Không tìm thấy công đoạn ${oldId}.`, 404);
+  const dup = await env.DB.prepare(
+    `SELECT id FROM Stages_Config WHERE UPPER(id) = ?
+     UNION ALL SELECT stage_id FROM Inventory WHERE UPPER(stage_id) IN (?, ?, ?) LIMIT 1`,
+  )
+    .bind(newId, newId, `${newId}_NG`, `${newId}_NGK`)
+    .first();
+  if (dup) return bad(`Mã công đoạn "${newId}" đã tồn tại hoặc còn dữ liệu cũ, hãy chọn mã khác.`);
+
+  // Lộ trình các mã hàng có dùng công đoạn này
+  const prods = (await env.DB.prepare(`SELECT id, routing_map FROM Products`).all()).results || [];
+  const prodStmts = [];
+  let prodCount = 0;
+  for (const p of prods) {
+    let steps;
+    try {
+      steps = JSON.parse(p.routing_map || "[]");
+    } catch (e) {
+      continue;
+    }
+    if (!Array.isArray(steps)) continue;
+    let hit = false;
+    const next = steps.map((s) => {
+      if (s && String(s.stage_id || "").trim().toUpperCase() === oldId) {
+        hit = true;
+        return { ...s, stage_id: newId };
+      }
+      return s;
+    });
+    if (!hit) continue;
+    prodCount++;
+    prodStmts.push(
+      env.DB.prepare(`UPDATE Products SET routing_map = ? WHERE id = ?`).bind(
+        JSON.stringify(next),
+        p.id,
+      ),
+    );
+  }
+
+  const mapCase = (col) => `CASE UPPER(${col})
+      WHEN ?1 THEN ?4 WHEN ?2 THEN ?5 WHEN ?3 THEN ?6 ELSE ${col} END`;
+  const ids = [oldId, `${oldId}_NG`, `${oldId}_NGK`, newId, `${newId}_NG`, `${newId}_NGK`];
+  const invCount = await env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM Inventory WHERE UPPER(stage_id) IN (?, ?, ?)`,
+  )
+    .bind(ids[0], ids[1], ids[2])
+    .first();
+  try {
+    await env.DB.batch([
+      env.DB.prepare(
+        `UPDATE Stages_Config SET id = ?, stage_name = ?, line_id = ? WHERE UPPER(id) = ?`,
+      ).bind(newId, stgName, stgLine, oldId),
+      env.DB.prepare(`INSERT OR IGNORE INTO Lines (line_id, line_name) VALUES (?, ?)`).bind(
+        stgLine,
+        `Line ${stgLine}`,
+      ),
+      env.DB.prepare(`DELETE FROM Stages WHERE UPPER(stage_id) = ?`).bind(newId),
+      env.DB.prepare(
+        `UPDATE Stages SET stage_id = ?, stage_name = ?, line_id = ? WHERE UPPER(stage_id) = ?`,
+      ).bind(newId, stgName, stgLine, oldId),
+      env.DB.prepare(
+        `UPDATE Inventory SET stage_id = ${mapCase("stage_id")}
+         WHERE UPPER(stage_id) IN (?1, ?2, ?3)`,
+      ).bind(...ids),
+      env.DB.prepare(
+        `UPDATE Transactions_Log
+           SET from_stage = ${mapCase("from_stage")}, to_stage = ${mapCase("to_stage")}
+         WHERE COALESCE(type, '') NOT IN ('RENAME', 'RENAME_LOT', 'RENAME_STAGE')
+           AND (UPPER(from_stage) IN (?1, ?2, ?3) OR UPPER(to_stage) IN (?1, ?2, ?3))`,
+      ).bind(...ids),
+      ...prodStmts,
+      env.DB.prepare(
+        `INSERT INTO Transactions_Log (user_id, po_id, from_stage, to_stage, qty, type, note)
+         VALUES (?, NULL, ?, ?, 0, 'RENAME_STAGE', ?)`,
+      ).bind(uid, oldId, newId, `Đổi mã công đoạn ${oldId} -> ${newId} (${stgName})`),
+    ]);
+  } catch (e) {
+    console.error("Đổi mã công đoạn thất bại:", e);
+    return bad("Không đổi được mã công đoạn (dữ liệu vừa thay đổi hoặc bị trùng). Không có gì bị thay đổi, hãy thử lại.", 409);
+  }
+  return {
+    status: 200,
+    body: { success: true, renamed: true, id: newId, products: prodCount, inventory_rows: Number(invCount?.n) || 0 },
+  };
+}
+
+// Chuỗi tìm: viết hoa, bỏ khoảng trắng . _ - / (khớp với normSqlCol)
+function normSearchKey(v) {
+  return String(v || "").toUpperCase().replace(/[\s._\-\/]/g, "");
+}
+function normSqlCol(col) {
+  return `REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(${col}), ' ', ''), '.', ''), '_', ''), '-', ''), '/', '')`;
+}
+
 function buildLotSelection(url, lineStages) {
   const sp = url.searchParams;
   const scope = sp.get("scope") === "all" ? "all" : "active";
   const status = String(sp.get("status") || "").toUpperCase();
   const from = String(sp.get("from") || "").trim();
   const to = String(sp.get("to") || "").trim();
-  const lot = String(sp.get("lot") || "").trim().toUpperCase();
-  const code = String(sp.get("code") || "").trim().toUpperCase();
-  const q = String(sp.get("q") || "").trim().toUpperCase();
+  // So khớp bỏ gạch/chấm/khoảng trắng: "8210" ra HGC-26050082-10
+  const lot = normSearchKey(sp.get("lot"));
+  const code = normSearchKey(sp.get("code"));
+  const q = normSearchKey(sp.get("q"));
   const limit = Math.min(
     MATRIX_LIMIT_MAX,
     Math.max(1, parseInt(sp.get("limit")) || MATRIX_LIMIT_DEFAULT),
@@ -558,15 +676,15 @@ function buildLotSelection(url, lineStages) {
     binds.push(to);
   }
   if (lot) {
-    where.push(`UPPER(b.lot_number) LIKE ? ESCAPE '\\'`);
+    where.push(`${normSqlCol("b.lot_number")} LIKE ? ESCAPE '\\'`);
     binds.push(likeParam(lot));
   }
   if (code) {
-    where.push(`UPPER(COALESCE(b.pcode, '')) LIKE ? ESCAPE '\\'`);
+    where.push(`${normSqlCol("COALESCE(b.pcode, '')")} LIKE ? ESCAPE '\\'`);
     binds.push(likeParam(code));
   }
   if (q) {
-    where.push(`(UPPER(b.lot_number) LIKE ? ESCAPE '\\' OR UPPER(COALESCE(b.pcode, '')) LIKE ? ESCAPE '\\')`);
+    where.push(`(${normSqlCol("b.lot_number")} LIKE ? ESCAPE '\\' OR ${normSqlCol("COALESCE(b.pcode, '')")} LIKE ? ESCAPE '\\')`);
     binds.push(likeParam(q), likeParam(q));
   }
   if (lineStages && lineStages.length > 0) {
@@ -965,12 +1083,16 @@ export default {
           .bind(logId)
           .first();
         if (!log) return jsonResponse({ error: "Không tìm thấy giao dịch!" }, 404);
-        if (log.type !== "PASS") {
-          return jsonResponse({ error: "Chỉ hoàn tác được lần chuyển Đạt (PASS)!" }, 400);
+        if (log.type !== "PASS" && log.type !== "NG") {
+          return jsonResponse({ error: "Chỉ hoàn tác được lần chuyển Đạt (PASS) hoặc ghi NG!" }, 400);
         }
+        const isNG = log.type === "NG";
         const lot_num = String(log.po_id);
         const backTo = String(log.from_stage || "").trim().toUpperCase();
-        const takeFrom = String(log.to_stage || "").trim().toUpperCase();
+        // Ghi NG: hàng nằm ở <STAGE>_NG (to_stage log là chữ cố định KHO_NG) -> trả về tồn OK của STAGE
+        const takeFrom = isNG
+          ? backTo ? `${backTo}_NG` : ""
+          : String(log.to_stage || "").trim().toUpperCase();
         const moved = Number(log.qty) || 0;
         if (!backTo || !takeFrom || moved <= 0) {
           return jsonResponse({ error: "Giao dịch không đủ thông tin để hoàn tác!" }, 400);
@@ -1000,6 +1122,14 @@ export default {
           .bind(lot_num, takeFrom)
           .first();
         const have = src ? Number(src.quantity) : 0;
+        if (have < qty && isNG) {
+          return jsonResponse(
+            {
+              error: `NG tại line ${await stageName(backTo)} chỉ còn ${have}/${qty} của LOT ${lot_num}: phần còn lại đã chuyển Kho NG Kensa hoặc đã xử lý, không hoàn tác được.`,
+            },
+            400,
+          );
+        }
         if (have < qty) {
           return jsonResponse(
             {
@@ -1021,7 +1151,9 @@ export default {
              SELECT ?, ?, ?, ?, ?, 'UNDO', ? WHERE ${STOCK_OK_SQL}`,
           ).bind(
             auth.uid, lot_num, takeFrom, backTo, qty,
-            `${undoTag} trả ${qty}/${moved} từ ${takeFrom} về ${backTo} (lần chuyển lúc ${vnTime(log.timestamp)})`,
+            isNG
+              ? `${undoTag} trả ${qty}/${moved} NG về tồn ${backTo} (ghi NG lúc ${vnTime(log.timestamp)})`
+              : `${undoTag} trả ${qty}/${moved} từ ${takeFrom} về ${backTo} (lần chuyển lúc ${vnTime(log.timestamp)})`,
             ...stockBinds,
           ),
           env.DB.prepare(
@@ -1518,6 +1650,15 @@ export default {
         const stgLine = String(body.line_id || "")
           .trim()
           .toUpperCase();
+        const newId = String(body.new_id || "")
+          .trim()
+          .toUpperCase();
+
+        if (newId && newId !== stgId) {
+          const r = await renameStageId(env, stgId, newId, stgName, stgLine, auth.uid);
+          clearStagesCache();
+          return jsonResponse(r.body, r.status);
+        }
 
         // 1. Đảm bảo Line tồn tại trong bảng Lines
         try {
@@ -2217,7 +2358,7 @@ export default {
         if (q) {
           conds.push(`(UPPER(COALESCE(t.po_id, '')) LIKE ? ESCAPE '\\'
             OR UPPER(COALESCE(p.product_code, '')) LIKE ? ESCAPE '\\'
-            OR (t.type IN ('RENAME', 'RENAME_LOT') AND (UPPER(t.from_stage) LIKE ? ESCAPE '\\' OR UPPER(t.to_stage) LIKE ? ESCAPE '\\')))`);
+            OR (t.type IN ('RENAME', 'RENAME_LOT', 'RENAME_STAGE') AND (UPPER(t.from_stage) LIKE ? ESCAPE '\\' OR UPPER(t.to_stage) LIKE ? ESCAPE '\\')))`);
           const lk = likeParam(q);
           binds.push(lk, lk, lk, lk);
         }
